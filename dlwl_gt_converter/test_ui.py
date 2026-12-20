@@ -53,3 +53,13 @@ class DesktopTest(unittest.TestCase):
             info.assert_called_once()
             self.assertIn("GT + LP", app.status.get())
             self.assertTrue((folder/"phase_dose.bmp").exists())
+            table = info.call_args.args[1]
+            self.assertIn("剂量 RMSE", table)
+            self.assertEqual(table.count("%"), 6)
+            self.assertEqual(table.count("← 选中"), 1)
+            app.gain.set("2.5")
+            app.output.set(str(folder/"fixed.bmp"))
+            app.button.invoke()
+            error.assert_not_called()
+            self.assertIn("选定上限 2.5 倍", app.status.get())
+            self.assertEqual(info.call_args.args[1].count("%"), 1)

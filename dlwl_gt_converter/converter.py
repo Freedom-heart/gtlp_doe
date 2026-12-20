@@ -6,9 +6,9 @@ from PIL import Image
 from scipy.io import loadmat
 
 if __package__:
-    from .lp import LPModel
+    from .lp import LPModel, quantize, scan_summary
 else:
-    from lp import LPModel
+    from lp import LPModel, quantize, scan_summary
 
 
 def _value(source, name):
@@ -141,7 +141,7 @@ def load_input(filename, key=""):
 
 
 def convert_array(model, values, input_type, wavelength_nm=650.0, refractive_index=1.62, height_offset_um=0.0,
-                  lp_model=None, pixel_um=None, max_gain=4., report=None):
+                  lp_model=None, pixel_um=None, max_gain="auto", report=None, progress=None):
     values = np.asarray(values, dtype=np.float64)
     if values.ndim != 2 or not values.size or not np.isfinite(values).all():
         raise ValueError("输入必须为非空且有限的二维矩阵。")
@@ -166,24 +166,17 @@ def convert_array(model, values, input_type, wavelength_nm=650.0, refractive_ind
         report.clear()
         report["depth_clipped"] = int(np.count_nonzero((depth < low) | (depth > high)))
     if lp_model is not None:
-        corrected = lp_model.correct(dose, pixel_um, max_gain, report)
-        # Avoid turning FFT round-off near an integer into a one-level error.
-        if corrected is not dose:
-            dose = np.round(corrected, 10)
-    if not np.isfinite(dose).all():
-        raise ValueError("计算结果无效，请检查 GT/LP 标定文件。")
-    if report is not None:
-        report["dose_clipped"] = int(np.count_nonzero((dose < 0) | (dose > 255)))
-    return np.clip(dose, 0, 255).astype(np.uint8)
+        return lp_model.render(dose, pixel_um, max_gain, report, progress)
+    return quantize(dose, report)
 
 
 def convert_file(gt_file, input_file, output_file, input_type="phase", lp_file="", key="", wavelength_nm=650.0, refractive_index=1.62, height_offset_um=0.0,
-                 pixel_um=None, max_gain=4., report=None):
+                 pixel_um=None, max_gain="auto", report=None, progress=None):
     model = GTModel(gt_file)
     lp_model = load_lp(lp_file) if lp_file else None
     values = load_input(input_file, key)
     result = convert_array(model, values, input_type, wavelength_nm, refractive_index, height_offset_um,
-                           lp_model, pixel_um, max_gain, report)
+                           lp_model, pixel_um, max_gain, report, progress)
     output = Path(output_file)
     if any(output.resolve() == Path(src).resolve() for src in (gt_file, input_file, lp_file) if src):
         raise ValueError("输出不能覆盖输入或标定文件。")
@@ -204,12 +197,14 @@ def main():
     parser.add_argument("--index", type=float, default=1.62)
     parser.add_argument("--offset", type=float, default=0.0)
     parser.add_argument("--pixel-um", type=float, help="启用 LP 时必填，曝光像素尺寸（μm/像素）")
-    parser.add_argument("--max-gain", type=float, default=4., help="最大 LP 倍数，默认 4")
+    parser.add_argument("--max-gain", default="auto", help="auto 自适应扫描六档（默认），或指定固定上限，例如 2.5")
     args = parser.parse_args()
     report = {}
     convert_file(args.gt, args.input, args.output, args.type, args.lp, args.key, args.wavelength, args.index, args.offset,
-                 args.pixel_um, args.max_gain, report)
+                 args.pixel_um, args.max_gain, report,
+                 lambda i, n, g: print(f"LP 模拟 {i}/{n}，上限 {g:g} 倍", flush=True))
     if args.lp:
+        print(scan_summary(report))
         print(f"GT + LP，频率上限 {report['f_max']:g} μm⁻¹，频率网格最大增益 {report['peak_gain']:.4g} 倍")
     else:
         print("仅 GT，未启用 LP")

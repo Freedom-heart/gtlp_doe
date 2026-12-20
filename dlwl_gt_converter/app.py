@@ -1,9 +1,14 @@
+from concurrent.futures import ThreadPoolExecutor
+from queue import SimpleQueue
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from calibration_ui import Calibration
 from converter import GTModel, convert_file, load_lp
+from lp import GAIN_CAPS, scan_summary
+
+AUTO = '自适应（六档）'
 
 
 MODES = {"相位（弧度）": "phase", "灰度相位（0～255）": "gray_phase",
@@ -30,7 +35,7 @@ class App:
         self.index = tk.StringVar(value="1.62")
         self.offset = tk.StringVar(value="0")
         self.pixel = tk.StringVar()
-        self.gain = tk.StringVar(value="4")
+        self.gain = tk.StringVar(value=AUTO)
         self.status = tk.StringVar(value="已有 MAT 标定文件可直接选择。新标定请先做 GT，再做 LP。")
         frame = ttk.Frame(root, padding=15)
         frame.pack(fill="x")
@@ -55,7 +60,13 @@ class App:
         self.entry(frame, 11, "高度偏移（μm）", self.offset, "深度输入忽略此值")
         self.section(frame, 12, "3   LP 补偿  ·  选择 LP 文件即启用")
         self.entry(frame, 13, "曝光像素（μm）", self.pixel, "曝光图每个像素的实际边长，与测量步长无关")
-        self.entry(frame, 14, "最大增益", self.gain, "默认上限 4 倍，超出标定频率不补偿")
+        ttk.Label(frame, text="增益上限").grid(row=14, column=0, sticky="w")
+        gain_box = ttk.Frame(frame)
+        gain_box.grid(row=14, column=1, columnspan=2, sticky="w", pady=3)
+        ttk.Combobox(gain_box, textvariable=self.gain, width=17,
+                     values=[AUTO] + [f"{cap:g}" for cap in GAIN_CAPS]).pack(side="left")
+        ttk.Label(gain_box, text="按模拟剂量误差自动选档，或输入固定上限（≥ 1）",
+                  foreground="#495d68").pack(side="left", padx=8)
         self.button = ttk.Button(frame, command=self.convert)
         self.button.grid(row=15, column=0, columnspan=3, sticky="ew", pady=(12, 7))
         ttk.Label(frame, textvariable=self.status, wraplength=610,
@@ -131,6 +142,39 @@ class App:
             except Exception as exc:
                 messagebox.showerror("导入失败", str(exc))
 
+    def run_scan(self, *args):
+        # Keep Tk responsive on large patterns. Only the Tk thread touches widgets.
+        window = tk.Toplevel(self.root)
+        window.title("LP 补偿")
+        window.transient(self.root)
+        window.protocol("WM_DELETE_WINDOW", lambda: None)
+        label = ttk.Label(window, text="正在读取标定文件，计算目标频谱…", padding=15, width=44)
+        label.pack()
+        bar = ttk.Progressbar(window, length=300)
+        bar.pack(padx=15, pady=(0, 15))
+        window.grab_set()
+        updates = SimpleQueue()
+
+        def progress(step, count, cap):
+            updates.put((step, count, cap))
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            task = pool.submit(convert_file, *args, progress=progress)
+
+            def refresh():
+                while not updates.empty():
+                    step, count, cap = updates.get()
+                    label.configure(text=f"正在模拟 {step}/{count}　增益上限 {cap:g} 倍")
+                    bar.configure(maximum=count, value=step-1)
+                if task.done():
+                    window.destroy()
+                else:
+                    window.after(60, refresh)
+
+            window.after(10, refresh)
+            self.root.wait_window(window)
+            return task.result()
+
     def convert(self):
         try:
             if not self.gt.get() or not self.source.get() or not self.output.get():
@@ -143,22 +187,26 @@ class App:
             mode = MODES[self.input_type.get()]
             lp = self.lp.get()
             report = {}
-            result = convert_file(
+            cap = "auto" if self.gain.get().strip() in (AUTO, "auto") else self.gain.get().strip()
+            run = self.run_scan if lp else convert_file
+            result = run(
                 self.gt.get(), self.source.get(), path, mode, lp, self.key.get().strip(),
                 number(self.wavelength, "波长") if "phase" in mode else 650.,
                 number(self.index, "折射率") if "phase" in mode else 1.62,
                 number(self.offset, "高度偏移") if mode != "depth_um" else 0.,
                 number(self.pixel, "曝光像素尺寸（μm）") if lp else None,
-                number(self.gain, "最大增益") if lp else 4., report)
+                cap, report)
             detail = "仅 GT，未启用 LP"
             if lp:
-                detail = f"GT + LP，频率上限 {report['f_max']:g} μm⁻¹，频率网格最大增益 {report['peak_gain']:.3g} 倍"
+                detail = (f"GT + LP，选定上限 {report['max_gain']:g} 倍，网格最大增益 {report['peak_gain']:.3g} 倍，"
+                          f"剂量 RMSE {report['rmse']:.5f}")
                 if report["peak_gain"] == 1:
                     detail += "（本图频率网格无增益，请核对像素尺寸和模型）"
             msg = (f"{result.shape[1]} × {result.shape[0]}　{detail}\n"
                    f"深度超出 GT 范围 {report['depth_clipped']} 像素，灰度截断 {report['dose_clipped']} 像素。")
             self.status.set(msg)
-            messagebox.showinfo("已生成曝光图", f"{msg}\n{path}")
+            table = f"\n\n{scan_summary(report)}\n" if lp else ""
+            messagebox.showinfo("已生成曝光图", f"{msg}{table}\n{path}")
         except Exception as exc:
             self.status.set("转换失败，请检查输入文件和参数。")
             messagebox.showerror("转换失败", str(exc))

@@ -77,6 +77,69 @@ class WorkflowTests(unittest.TestCase):
         self.assertAlmostEqual(after[4, 0]/before[4, 0], np.exp(2/16-2/60), delta=.04)
         self.assertLess(abs(plain.mean()-corrected.mean()), .1)
 
+    def test_adaptive_scores_only_quantized_images_against_full_fft(self):
+        # Independent 2-D reconstruction, including odd widths and the Nyquist column.
+        rng = np.random.default_rng(2026)
+        for shape, cutoff in [((35, 47), .32), ((33, 48), .55), ((300, 20), .25)]:
+            model = self.model("poly2", [0., -1.7, 1.04], cutoff)
+            dose = rng.uniform(8., 250., size=shape)
+            report, ticks = {}, []
+            result = model.render(dose, 1., report=report, progress=lambda *args: ticks.append(args))
+            caps = (1.5, 2., 2.5, 3., 3.5, 4.)
+            self.assertEqual(ticks, [(i, 6, cap) for i, cap in enumerate(caps, 1)])
+            f = np.hypot(np.fft.fftfreq(shape[0])[:, None], np.fft.fftfreq(shape[1]))
+            band = f <= cutoff
+            h = np.clip(1.04-1.7*f, 0, 1)
+            h[0, 0] = 1
+            target = np.fft.ifft2(np.fft.fft2(dose)*band).real
+            candidates = []
+            for cap, trial in zip(caps, report["scan"]):
+                gain = np.ones(shape)
+                gain[band] = np.minimum(1./h[band], cap)
+                raw = np.fft.ifft2(np.fft.fft2(dose)*gain).real
+                clipped = np.count_nonzero((raw < 0) | (raw > 255))
+                self.assertGreater(clipped, 0)
+                expected = np.clip(raw, 0, 255).astype(np.uint8)
+                simulated = np.fft.ifft2(np.fft.fft2(expected)*h*band).real
+                rmse = np.sqrt(np.mean((simulated-target)**2))
+                self.assertEqual(trial["max_gain"], cap)
+                self.assertAlmostEqual(trial["rmse"], rmse, places=10)
+                self.assertEqual(trial["dose_clipped"], clipped)
+                self.assertAlmostEqual(trial["clip_ratio"], clipped/dose.size)
+                candidates.append((rmse, clipped, cap, expected))
+            winner = min(candidates)
+            self.assertEqual(report["max_gain"], winner[2])
+            np.testing.assert_array_equal(result, winner[3])
+
+    def test_export_matches_winning_manual_cap(self):
+        source = self.folder/"phase.npy"
+        out = self.folder/"auto.bmp"
+        report = {}
+        convert_file(self.gt_file, source, out, lp_file=self.lp_file, pixel_um=.25, report=report)
+        self.assertEqual(len(report["scan"]), 6)
+        fixed = {}
+        other = self.folder/"manual.bmp"
+        convert_file(self.gt_file, source, other, lp_file=self.lp_file, pixel_um=.25,
+                     max_gain=str(report["max_gain"]), report=fixed)
+        self.assertEqual(out.read_bytes(), other.read_bytes())
+        self.assertEqual(len(fixed["scan"]), 1)
+        self.assertEqual(report["rmse"], fixed["rmse"])
+
+    def test_scan_tie_and_no_lp(self):
+        report = {}
+        lp = self.model("exp1", [1., -2])
+        dose = np.full((12, 16), 125.25)
+        image = lp.render(dose, .5, report=report)
+        self.assertEqual(report["max_gain"], 1.5)
+        self.assertAlmostEqual(report["rmse"], .25)
+        np.testing.assert_array_equal(image, 125)
+        for bad in (0., "x", "nan", "inf"):
+            with self.assertRaisesRegex(ValueError, "增益上限"):
+                lp.render(dose, .5, max_gain=bad)
+        plain = convert_array(self.gt, dose/128., "depth_um", report=report)
+        np.testing.assert_array_equal(plain, self.gt.depth_to_dose(dose/128.).astype(np.uint8))
+        self.assertNotIn("scan", report)
+
     def test_matlab_fit_types(self):
         f = np.array([.125, .25, .5])
         for kind, coeff, expected in [
