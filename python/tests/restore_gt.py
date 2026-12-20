@@ -1,9 +1,11 @@
 """Restore the 0920 instrument export with Python's standard library."""
-import gzip
+import sys
 from pathlib import Path
+import gzip
 import shutil
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from review import MEASURED, reviewed_windows
 
 DATA = MEASURED / "measurements"

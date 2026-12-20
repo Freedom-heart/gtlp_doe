@@ -93,7 +93,7 @@ class Pattern:
             yield start, stop, t
             start = stop + self.px(self.lp_gap_um)
 
-    def raster(self):
+    def scanline(self):
         bands = list(self.bands())
         side, pad = self.px(self.gt_side_um), self.margin
         width = self.lp_start + bands[-1][1] + self.px(100) + pad
@@ -113,7 +113,12 @@ class Pattern:
         if any(np.ptp(values[a:b]) == 0 for a,b,_ in bands):
             raise ValueError("量化后出现无调制波段，请修改振幅或采样设置。")
         row[self.lp_start:self.lp_start+len(lp)] = values
-        image = np.zeros((side+2*pad, width), dtype=np.uint8)
+        return row, side+2*pad
+
+    def raster(self):
+        row, height = self.scanline()
+        pad, side = self.margin, self.px(self.gt_side_um)
+        image = np.zeros((height, len(row)), dtype=np.uint8)
         image[pad:pad+side] = row
         return image
 

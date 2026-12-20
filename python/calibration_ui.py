@@ -10,6 +10,9 @@ from scipy.io import savemat
 
 from calibration import (auto_line, calibrate_gt, calibrate_lp, depth_trace,
                          gt_map, lp_trace, profile, read_measurement)
+from calibrate import calibrate_pair
+from pattern_ui import Recipe
+from widgets import Page, card, field, file_row, label, number, row as form_row, MUTED
 from converter import GTModel
 from review import reviewed_windows, reviewed_design
 from patterns import PERIODS_HALF, PERIODS_1
@@ -100,7 +103,7 @@ class Calibration(tk.Toplevel):
         self.fit = self.canvas(137)
         ttk.Label(self.box, textvariable=self.hint, wraplength=760, foreground="#124d63",
                   justify="left", width=86).pack(fill="x", pady=4)
-        self.save_btn = ttk.Button(self.box, text="确认结果并保存 MAT，自动填入转换页", command=self.save, state="disabled")
+        self.save_btn = ttk.Button(self.box, text="确认结果并保存 MAT", command=self.save, state="disabled")
         self.save_btn.pack(fill="x")
         for variable in options:
             variable.trace_add("write", self.invalidate)
@@ -318,3 +321,79 @@ class Calibration(tk.Toplevel):
             self.destroy()
         except Exception as exc:
             messagebox.showerror("保存失败", str(exc), parent=self)
+
+
+class CalibrationPage(Page):
+    def __init__(self, parent):
+        super().__init__(parent, "测量数据标定", "使用同一批次的 GT 二维高度和 LP 一维轮廓。可直接选线宽，也可载入加工时保存的配置。")
+        self.recipe = Recipe(self)
+        box = card(self, "测量文件")
+        self.gt, self.lp, self.output = tk.StringVar(), tk.StringVar(), tk.StringVar()
+        self.reverse = tk.BooleanVar()
+        self.dx, self.dy = tk.StringVar(), tk.StringVar()
+        self.manual_gt = ""
+        self.legacy = tk.BooleanVar()
+        file_row(box, "GT 二维高度", self.gt, "*.csv *.txt")
+        file_row(box, "LP 一维轮廓", self.lp, "*.csv *.txt")
+        line = form_row(box)
+        field(line, "GT 步长 Δx", self.dx, 6)
+        field(line, "Δy", self.dy, 6)
+        label(line, "μm，留空读取表头", 13, MUTED).pack(side="left")
+        ttk.Checkbutton(line, text="LP 从长周期端扫描", variable=self.reverse).pack(side="right")
+        file_row(box, "输出文件夹", self.output, "folder")
+        line = form_row(box)
+        label(line, "需调整取样位置？", 13, MUTED).pack(side="left")
+        for kind in ("GT", "LP"):
+            ttk.Button(line, text=f"手动标定 {kind}", command=lambda k=kind:self.manual(k)).pack(side="left", padx=5)
+        ttk.Checkbutton(line, text="手动标定不关联图案", variable=self.legacy).pack(side="right")
+        self.footer("生成 GT.mat 和 LP.mat", "自动标定使用仪器格式。纯高度矩阵请使用手动标定。")
+
+    def manual(self, kind):
+        try:
+            plan = None if self.legacy.get() else self.recipe.design()
+            gt = ""
+            if kind == "LP":
+                gt = filedialog.askopenfilename(title="选择同批次 GT 标定表",
+                    initialfile=Path(self.manual_gt).name,
+                    initialdir=str(Path(self.manual_gt).parent) if self.manual_gt else None,
+                    filetypes=[("GT 标定表", "*.mat")])
+                if not gt:
+                    return
+                model = GTModel(gt)
+                if plan and model.pattern_id and plan.identity != model.pattern_id:
+                    raise ValueError("所选 GT 和图案配置不匹配。")
+            def saved(path):
+                if kind == "GT":
+                    self.manual_gt = path
+                self.status.set(f"已保存 {kind} 标定表  {Path(path).name}")
+            wizard = Calibration(self, kind, gt, saved, plan)
+            if kind == "GT":
+                wizard.dx.set(self.dx.get())
+                wizard.dy.set(self.dy.get())
+            else:
+                wizard.reverse.set(self.reverse.get())
+            path = (self.gt if kind == "GT" else self.lp).get()
+            if path:
+                wizard.path.set(path)
+                wizard.analyze()
+            return wizard
+        except Exception as exc:
+            self.error(exc)
+
+    def prepare(self):
+        design = self.recipe.design()
+        gt, lp, folder = self.gt.get(), self.lp.get(), self.output.get()
+        if not all(s.strip() for s in (gt, lp, folder)):
+            raise ValueError("请选择 GT 二维高度、LP 一维轮廓和保存目录。")
+        if Path(gt).resolve() == Path(lp).resolve():
+            raise ValueError("GT 和 LP 需要两份不同的测量文件。")
+        reverse = self.reverse.get()
+        dx, dy = number(self.dx, "Δx", True), number(self.dy, "Δy", True)
+        def run():
+            g,p = calibrate_pair(design, gt, lp, folder, reverse=reverse, dx=dx, dy=dy)
+            mask = p["valid_mask"]
+            summary = f"GT 最大深度 {g['dep_list'][-1]:.4f} μm，LP 采用 {mask.sum()}/{len(mask)} 段。"
+            fits = "\n".join(f"{t:g} μm     R² {r:.4f}     {'采用' if valid else '弱信号，未采用'}"
+                             for t,r,valid in zip(p["all_periods_um"], p["all_fit_r2"], mask))
+            return "已保存 GT.mat 和 LP.mat", summary, f"{fits}\n\n{folder}"
+        return run

@@ -1,12 +1,15 @@
 """Regression tests for the two provided rasters and generated instrument exports."""
+import sys
+from contextlib import closing
+from pathlib import Path
 import tempfile
 import unittest
-from pathlib import Path
 
 import numpy as np
 from PIL import Image
 from scipy.io import loadmat
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from audit_0920 import audit
 from calibrate import calibrate_pair
 from demo import instrument_pair
@@ -87,7 +90,7 @@ class PatternTests(unittest.TestCase):
             convert_file(gt_path,folder/"phase.npy",bmp,lp_file=lp_path,report=report,predict=True)
             self.assertEqual(report["max_gain"],3.5)
             self.assertAlmostEqual(report["rmse"],.51834756,places=6)
-            with Image.open(folder/"GT_LP.bmp") as expected, Image.open(bmp) as actual:
+            with Image.open(folder/"GT_LP.bmp") as expected, closing(Image.open(bmp)) as actual:
                 np.testing.assert_array_equal(np.asarray(actual),np.asarray(expected))
             for actual,expected in zip(prediction_paths(bmp),prediction_paths(folder/"GT_LP.bmp")):
                 np.testing.assert_allclose(np.load(actual),np.load(expected))

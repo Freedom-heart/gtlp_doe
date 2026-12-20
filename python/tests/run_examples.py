@@ -1,4 +1,6 @@
 """运行全模拟和 0920 实测标定两组示例，比较 LP 补偿前后的曝光图。"""
+import sys
+from pathlib import Path
 import argparse
 import csv
 
@@ -6,6 +8,7 @@ import numpy as np
 from PIL import Image
 from scipy.io import loadmat, savemat
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from restore_gt import GT, LP, restore
 from review import EXAMPLES, MEASURED, ROOT, reviewed_design
 from audit_0920 import audit

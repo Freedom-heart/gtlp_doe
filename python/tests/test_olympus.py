@@ -1,7 +1,10 @@
+import sys
 from pathlib import Path
 import tempfile
 import unittest
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from calibration import read_measurement, gt_map, lp_trace
 
 

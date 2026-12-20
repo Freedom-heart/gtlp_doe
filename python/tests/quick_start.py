@@ -1,0 +1,35 @@
+"""Create a small, standalone set of desktop inputs and reference files."""
+from pathlib import Path
+from zipfile import ZipFile, ZIP_DEFLATED
+
+EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
+GUIDE = """GTLP Studio 快速体验
+
+解压后使用 GTLP-Studio.exe 打开相应文件。三个示例相互独立，输出请另选目录。
+
+01-pattern  标定图案
+载入 0.5um 或 1um 下的 pattern.json，点击生成并保存图案。
+可与同目录内原版 BMP 核对，原图分别为 9117 × 240 和 4565 × 122 像素。
+
+02-calibration  测量标定
+用 2 μm 预设或本目录内的 pattern.json，选择 gt.csv 和 lp.csv，步长留空。
+这组为模拟测量，预计 GT 最大深度 2 μm，LP 采用 9 段。保存 GT.mat 和 LP.mat。
+
+03-conversion  相位转换
+此例使用另一批 0.5 μm 实测标定，请选择本目录的 GT_0920.mat 和 LP_0920.mat。
+打开 phase.npy 模拟相位，波长 650 nm，折射率 1.62，偏移 0，增益自适应。
+预计生成 256 × 256 的 8 位灰度 BMP，自动上限 3.5 倍，可与 GT_LP.bmp 核对。
+"""
+
+if __name__ == "__main__":
+    with ZipFile(EXAMPLES/"quick-start.zip", "w", ZIP_DEFLATED) as out:
+        out.writestr("README.txt", GUIDE.replace("\n","\r\n").encode("utf-8-sig"))
+        for name in ("0.5um","1um"):
+            base = EXAMPLES/"patterns"/name
+            for f in (base/"pattern.json", next(base.glob("26*.bmp"))):
+                out.write(f, f"01-pattern/{name}/{f.name}")
+        base = EXAMPLES/"patterns/2um"
+        for f in (base/"pattern.json", base/"measurements/gt.csv", base/"measurements/lp.csv"):
+            out.write(f, "02-calibration/"+f.name)
+        for name in ("GT_0920.mat","LP_0920.mat","phase.npy","GT_LP.bmp"):
+            out.write(EXAMPLES/"0920/results"/name, "03-conversion/"+name)

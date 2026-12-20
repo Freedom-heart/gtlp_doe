@@ -31,7 +31,7 @@ f0 = 1 ./ period_list;                 % μm^-1
 
 先拟合九段，再同时筛选频率和调制度。不要先删去第 1 段的周期标签，否则其余段号可能错位。第 2～4 段的自由拟合周期分别约 1.966、2.984、4.053 μm，与 2、3、4 μm 的设计一致。第 5～9 段的设计周期在两张图中相同。
 
-[核对程序](../../python/audit_0920.py) 对 GT 反查得到的等效灰度拟合正弦、余弦和线性背景，独立搜索频谱峰并细化周期。[逐段结果](results/period_check.csv) 保留所有九行。首段设计频率为 1 μm⁻¹，但在 60～74 μm 窗口的 R² 只有 0.0415。改用 59～76、61～74、62～72 μm 三个窗口，R² 分别为 0.015、0.060、0.102，均低于 0.35 的筛选阈值。建议补测首段和响应较弱的第 2 段。
+[核对程序](../../python/tests/audit_0920.py) 对 GT 反查得到的等效灰度拟合正弦、余弦和线性背景，独立搜索频谱峰并细化周期。[逐段结果](results/period_check.csv) 保留所有九行。首段设计频率为 1 μm⁻¹，但在 60～74 μm 窗口的 R² 只有 0.0415。改用 59～76、61～74、62～72 μm 三个窗口，R² 分别为 0.015、0.060、0.102，均低于 0.35 的筛选阈值。建议补测首段和响应较弱的第 2 段。
 
 - `all_periods_um`、`all_bands_um`、`all_mod`、`all_fit_r2` 和 `valid_mask` 保留九段的设计和实测拟合信息。
 - `band_index`、`periods_um`、`f0`、`mod`、`bands_um` 和 `fit_r2` 仅包含第 2～9 段。最高有效频率为 **0.5 μm⁻¹**。超过此频率的图案分量保持单位增益。
@@ -39,7 +39,7 @@ f0 = 1 ./ period_list;                 % μm^-1
 
 ## 从 CSV 复算
 
-在仓库根目录运行 `python python/run_examples.py --raw`，或者双击 `python/rebuild_0920.bat`。程序合并 [5 个 GT 分卷](measurements/parts)，校验两份原始文件，再按[复核位置](review.json)重新计算。还原后的 GT 为 523,957,815 字节。只检查周期时可运行 `python python/audit_0920.py`。
+在仓库根目录运行 `python python/tests/run_examples.py --raw`，或者双击 `python/tests/rebuild_0920.bat`。程序合并 [5 个 GT 分卷](measurements/parts)，校验两份原始文件，再按[复核位置](review.json)重新计算。还原后的 GT 为 523,957,815 字节。只检查周期时可运行 `python python/tests/audit_0920.py`。
 
 界面中选择 **0.5 μm** 档或加载配套配置，依次选择还原后的 GT 和 [LP 原始文件](measurements/lp_ml3_normal_0.6_0.9_160_f0_130s_0920.csv)。未预选配置时程序也会自动识别这组文件。仅当原始 CSV 的 SHA-256 匹配时才使用复核坐标。误选其他档位会提示切换。
 

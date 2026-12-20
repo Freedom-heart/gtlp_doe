@@ -1,12 +1,15 @@
-"""Run with python -B -m unittest discover -s dlwl_gt_converter."""
+"""Run with python -B -m unittest discover -s python/tests."""
+import sys
+from contextlib import closing
+from pathlib import Path
 import tempfile
 import unittest
-from pathlib import Path
 
 import numpy as np
 from PIL import Image
 from scipy.io import savemat
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from calibration import (auto_line, calibrate_gt, calibrate_lp, depth_trace,
                          gt_map, lp_trace, profile, read_measurement)
 from converter import GTModel, convert_array, convert_file, load_lp
@@ -71,7 +74,7 @@ class WorkflowTests(unittest.TestCase):
         np.testing.assert_array_equal(baseline, plain)
         report = {}
         corrected = convert_file(self.gt_file, source, out, lp_file=self.lp_file, pixel_um=.25, report=report)
-        with Image.open(out) as image:
+        with closing(Image.open(out)) as image:
             self.assertEqual(image.format, "BMP")
             np.testing.assert_array_equal(corrected, np.asarray(image))
         self.assertEqual(report["dose_clipped"], 0)

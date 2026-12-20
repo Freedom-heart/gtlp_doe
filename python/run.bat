@@ -11,8 +11,8 @@ if not exist "%PY%" (
     exit /b 1
 )
 set "TASK=app.py"
-if /i "%~1"=="demo" set "TASK=run_examples.py"
-if /i "%~1"=="raw" set "TASK=run_examples.py --raw"
+if /i "%~1"=="demo" set "TASK=tests\run_examples.py"
+if /i "%~1"=="raw" set "TASK=tests\run_examples.py --raw"
 "%PY%" %TASK%
 set "RESULT=%ERRORLEVEL%"
 popd

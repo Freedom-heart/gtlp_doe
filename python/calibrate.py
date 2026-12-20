@@ -24,7 +24,7 @@ def calibrate_pair(design, gt_csv, lp_csv, output, *, reverse=False, dx=None, dy
     if bool(g) != bool(p):
         raise ValueError("只有一份文件匹配 0920，请检查 GT 与 LP 是否来自同一批次。")
     if g and (reverse or dx is not None or dy is not None):
-        raise ValueError("0920 已有复核坐标，请省略 --reverse、--dx 和 --dy。")
+        raise ValueError("0920 已有复核坐标，请取消反向读取并留空 Δx 和 Δy。")
     gt, lp = fit_pair(design, gt_csv, lp_csv, g or {}, p or {}, reverse, dx, dy)
     output.mkdir(parents=True, exist_ok=True)
     savemat(gt_path, gt)
@@ -39,7 +39,7 @@ def fit_pair(design, gt_csv, lp_csv, g, p, reverse=False, dx=None, dy=None):
     spacing = g.get("spacing_um", [step.get("X") if dx is None else dx,
                                   step.get("Y") if dy is None else dy])
     if None in spacing:
-        raise ValueError("GT 表头中缺少测量步长，请用 --dx、--dy 指定行列间距（μm）。")
+        raise ValueError("GT 表头中缺少测量步长，请填写测量步长 Δx、Δy（μm）。")
     x, h = profile(z, line, *spacing)
     gt, _ = calibrate_gt(x, depth_trace(x,h,g.get("refs_um")),
                          width=g.get("width_um",5.), design=design)

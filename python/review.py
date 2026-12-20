@@ -1,9 +1,10 @@
 """Only associate the nine reviewed windows with the exact 0920 CSV pair."""
 import hashlib
 import json
+import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
 EXAMPLES = ROOT / "examples"
 MEASURED = EXAMPLES / "0920"
 

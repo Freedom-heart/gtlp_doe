@@ -1,0 +1,128 @@
+"""Desktop smoke test with real Tk widgets and simulated file selection."""
+import sys
+from contextlib import closing
+from pathlib import Path
+import time
+import tempfile
+from PIL import Image
+import numpy as np
+import tkinter as tk
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from review import EXAMPLES, MEASURED
+from app import App
+from demo import simulate
+
+
+class DesktopTest(unittest.TestCase):
+    def setUp(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(str(error))
+        self.addCleanup(root.destroy)
+        self.root = root
+        self.app = App(root)
+        self.pattern, self.cal, self.convert = self.app.pages
+        root.update()
+
+    def submit(self, page):
+        page.button.invoke()
+        deadline = time.monotonic()+45
+        while page.busy and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(.01)
+        self.assertFalse(page.busy, "任务超时")
+
+    @patch("app.messagebox.showinfo")
+    @patch("app.messagebox.showerror")
+    def test_independent_pages(self, error, info):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)/"中文 空格"
+            self.app.show(2)
+            ref = MEASURED/"results"
+            page = self.convert
+            page.model(page.gt, str(ref/"GT_0920.mat"))
+            page.model(page.lp, str(ref/"LP_0920.mat"))
+            page.input(str(ref/"phase.npy"))
+            page.output.set(str(folder/"加工.bmp"))
+            self.submit(page)
+            error.assert_not_called()
+            self.assertEqual(page.pixel.get(), "0.5")
+            with closing(Image.open(page.output.get())) as actual, Image.open(ref/"GT_LP.bmp") as expected:
+                np.testing.assert_array_equal(np.asarray(actual),np.asarray(expected))
+            self.app.show(1)
+            data = EXAMPLES/"patterns/2um/measurements"
+            self.cal.recipe.preset(2)
+            self.cal.gt.set(str(data/"gt.csv"))
+            self.cal.lp.set(str(data/"lp.csv"))
+            self.cal.output.set(str(folder))
+            self.submit(self.cal)
+            error.assert_not_called()
+            self.assertIn("9/9",self.cal.status.get())
+            self.assertTrue(all((folder/file).is_file() for file in ("GT.mat", "LP.mat")))
+            self.app.show(0)
+            self.pattern.output.set(str(folder))
+            self.submit(self.pattern)
+            error.assert_not_called()
+            self.assertTrue((folder/"GTLP.bmp").exists())
+            self.assertEqual(self.cal.recipe.design().pixel_um,2)
+            self.assertEqual(page.gt.get(),str(ref/"GT_0920.mat"))
+            self.assertEqual(info.call_count,3)
+            self.submit(self.pattern)
+            self.assertIn("已有", error.call_args.args[1])
+
+    def test_wizard_and_conversion(self):
+        root, app = self.root, self.convert
+        self.app.show(1)
+        self.cal.legacy.set(True)
+        with tempfile.TemporaryDirectory() as tmp, patch("app.messagebox.showerror") as error, \
+                patch("app.messagebox.showinfo") as info:
+            folder = Path(tmp)/"demo"
+            simulate(folder)
+            for kind, name in [("GT", "gt.txt"), ("LP", "lp.csv")]:
+                with patch("tkinter.filedialog.askopenfilename", return_value=str(folder/"GT.mat")):
+                    wizard = self.cal.manual(kind)
+                with patch("tkinter.filedialog.askopenfilename", return_value=str(folder/name)):
+                    wizard.choose()
+                root.update()
+                self.assertIsNotNone(wizard.result, wizard.hint.get())
+                if kind == "GT":
+                    wizard.pick("line")
+                    for x in (1, 778):
+                        wizard.map_view.event_generate("<Button-1>", x=x, y=50)
+                    self.assertIsNotNone(wizard.result, wizard.hint.get())
+                else:
+                    wizard.pick("refs")
+                    for x in (80, 740):
+                        wizard.trace.event_generate("<Button-1>", x=x, y=120)
+                    self.assertIsNotNone(wizard.result, wizard.hint.get())
+                path = str(folder/(kind + ".mat"))
+                with patch("tkinter.filedialog.asksaveasfilename", return_value=path):
+                    wizard.save_btn.invoke()
+                self.assertTrue(Path(path).exists())
+            self.app.show(2)
+            app.model(app.gt, str(folder/"GT.mat"))
+            app.model(app.lp, str(folder/"LP.mat"))
+            app.input(str(folder/"phase.npy"))
+            self.submit(app)
+            self.assertIn("曝光像素", error.call_args.args[1])
+            error.reset_mock()
+            app.pixel.set(".25")
+            self.submit(app)
+            error.assert_not_called()
+            info.assert_called_once()
+            self.assertIn("GT + LP", app.status.get())
+            self.assertTrue((folder/"phase_dose.bmp").exists())
+            table = info.call_args.args[1]
+            self.assertIn("剂量 RMSE", table)
+            self.assertEqual(table.count("%"), 6)
+            self.assertEqual(table.count("← 选中"), 1)
+            app.gain.set("2.5")
+            app.output.set(str(folder/"fixed.bmp"))
+            self.submit(app)
+            error.assert_not_called()
+            self.assertIn("选定上限 2.5 倍", app.status.get())
+            self.assertEqual(info.call_args.args[1].count("%"), 1)

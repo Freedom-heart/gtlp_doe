@@ -1,12 +1,14 @@
 """Compare both real BMPs and all nine 0920 LP windows without relabelling weak bands."""
+import sys
+from pathlib import Path
 import argparse
 import csv
-from pathlib import Path
 
 import numpy as np
 from PIL import Image
 from scipy.optimize import minimize_scalar
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from calibration import calibrate_lp, depth_trace, lp_trace, read_measurement
 from converter import GTModel
 from patterns import Pattern

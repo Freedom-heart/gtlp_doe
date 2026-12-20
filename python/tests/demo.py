@@ -1,8 +1,13 @@
 """Create a reproducible simulated instrument export. No measured data."""
+import sys
 from pathlib import Path
 import argparse
 
 import numpy as np
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from patterns import Pattern
 
 
 def simulate(folder):
@@ -58,7 +63,6 @@ if __name__ == "__main__":
     parser.add_argument("--config", help="从 pattern.json 对应的灰度图产生一对模拟实测 CSV")
     args = parser.parse_args()
     if args.config:
-        from patterns import Pattern
         target = Path(args.folder)
         target.mkdir(parents=True, exist_ok=False)
         instrument_pair(target, Pattern.load(args.config))
