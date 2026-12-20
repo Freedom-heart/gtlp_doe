@@ -66,6 +66,9 @@ class WorkflowTests(unittest.TestCase):
         source = self.folder/"phase.npy"
         out = self.folder/"dose.bmp"
         plain = convert_file(self.gt_file, source, out)
+        baseline = convert_file(self.gt_file, source, out, lp_file=self.lp_file,
+                                pixel_um=.25, max_gain=1)
+        np.testing.assert_array_equal(baseline, plain)
         report = {}
         corrected = convert_file(self.gt_file, source, out, lp_file=self.lp_file, pixel_um=.25, report=report)
         with Image.open(out) as image:

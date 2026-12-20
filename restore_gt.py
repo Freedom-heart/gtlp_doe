@@ -1,29 +1,26 @@
 """Restore the 0920 instrument export with Python's standard library."""
 import gzip
-import hashlib
-import json
 from pathlib import Path
 import shutil
 import tempfile
+
+from dlwl_gt_converter.review import reviewed_windows
 
 ROOT = Path(__file__).resolve().parent
 DATA = ROOT / "data" / "0920"
 SUFFIX = "_ml3_normal_0.6_0.9_160_f0_130s_0920.csv"
 GT, LP = (DATA / (key + SUFFIX) for key in ("gt", "lp"))
-PRESETS = json.loads((ROOT / "dlwl_gt_converter/review_0920.json").read_text(encoding="utf-8"))
 
 
-def verify(path, preset):
-    digest = hashlib.sha256()
-    with path.open("rb") as src:
-        for block in iter(lambda: src.read(1024 * 1024), b""):
-            digest.update(block)
-    if path.stat().st_size != preset["bytes"] or digest.hexdigest() != preset["sha256"]:
-        raise ValueError(f"{path.name} 校验失败。请保留现有数据，在新目录解压完整发布包后重试。")
+def verify(path, kind):
+    preset = reviewed_windows(path, kind)
+    if preset is None:
+        raise ValueError(f"{path.name} 或复核配置校验失败。请保留现有数据，在新目录解压完整包后重试。")
+    return preset
 
 
 def restore():
-    verify(LP, PRESETS["LP"])
+    lp = verify(LP, "LP")
     if not GT.exists():
         print("正在合并 5 个分卷并还原 0920 二维 GT，请稍候…", flush=True)
         with tempfile.TemporaryDirectory(dir=DATA) as directory:
@@ -36,11 +33,12 @@ def restore():
                         shutil.copyfileobj(src, dest, 1024 * 1024)
             with gzip.open(joined, "rb") as src, raw.open("wb") as dest:
                 shutil.copyfileobj(src, dest, 1024 * 1024)
-            verify(raw, PRESETS["GT"])
+            gt = verify(raw, "GT")
             raw.rename(GT)
     else:
-        verify(GT, PRESETS["GT"])
-    print(f"GT、LP 原始 CSV 均已通过 SHA-256 校验。\n{GT}\n{LP}")
+        gt = verify(GT, "GT")
+    print(f"GT、LP 原始 CSV 均已通过 SHA-256 校验。\n{GT}\n{LP}", flush=True)
+    return gt, lp
 
 
 if __name__ == "__main__":

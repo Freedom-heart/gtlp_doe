@@ -1,7 +1,5 @@
 """Interactive review of the automatic GT and LP calibration."""
 from pathlib import Path
-import json
-import hashlib
 import re
 import tkinter as tk
 from tkinter import filedialog, ttk, messagebox
@@ -13,6 +11,7 @@ from scipy.io import savemat
 from calibration import (auto_line, calibrate_gt, calibrate_lp, depth_trace,
                          gt_map, lp_trace, profile, read_measurement)
 from converter import GTModel
+from review import reviewed_windows
 
 PERIODS = ("2 3 4 5 6 8 10 16 60", "1 2 3 4 6 8 10 16 60")
 WIDTH = 780
@@ -40,21 +39,6 @@ def plot(canvas, x, y, label, windows=(), dots=False):
     if dots:
         for a, b in zip(xx, yy):
             canvas.create_oval(a-3, b-3, a+3, b+3, fill="#006b60", outline="")
-
-
-def reviewed_windows(filename, kind):
-    """Optional, manually reviewed coordinates only for these exact measurement files."""
-    config = Path(__file__).with_name("review_0920.json")
-    if not config.exists():
-        return None
-    preset = json.loads(config.read_text(encoding="utf-8"))[kind]
-    if Path(filename).stat().st_size != preset["bytes"]:
-        return None
-    digest = hashlib.sha256()
-    with open(filename, "rb") as source:
-        for chunk in iter(lambda: source.read(1024*1024), b""):
-            digest.update(chunk)
-    return preset if digest.hexdigest() == preset["sha256"] else None
 
 
 class Calibration(tk.Toplevel):

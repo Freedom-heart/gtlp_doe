@@ -1,26 +1,23 @@
-"""Run the synthetic workflow and the 0920 workflow with a simulated phase."""
+"""运行全模拟和 0920 实测标定两组示例，比较 LP 补偿前后的曝光图。"""
 import argparse
 import csv
-import sys
-from pathlib import Path
 
 import numpy as np
 from PIL import Image
 from scipy.io import loadmat, savemat
 
-from restore_gt import GT, LP, ROOT, PRESETS, restore
-
-sys.path.insert(0, str(ROOT / "dlwl_gt_converter"))
-from calibration import (auto_line, calibrate_gt, calibrate_lp, depth_trace,
-                         gt_map, lp_trace, profile, read_measurement)
-from converter import GTModel, convert_file
+from restore_gt import GT, LP, ROOT, restore
+from dlwl_gt_converter.calibration import (
+    auto_line, calibrate_gt, calibrate_lp, depth_trace, gt_map, lp_trace, profile, read_measurement,
+)
+from dlwl_gt_converter.converter import GTModel, convert_file
 
 SIM = ROOT / "examples/simulated"
 REF = ROOT / "results"
 
 
 def calibrate(out, measured):
-    g, p = (PRESETS["GT"], PRESETS["LP"]) if measured else ({}, {})
+    g, p = restore() if measured else ({}, {})
     data, spacing = read_measurement(GT if measured else SIM / "gt.txt")
     z = gt_map(data, True)
     line = np.array(g["line_pixels"]) if measured else auto_line(z)
@@ -57,27 +54,24 @@ def run(measured, raw):
     if measured and not raw:
         gt, lp = REF / "GT_0920.mat", REF / "LP_0920.mat"
     else:
-        if measured:
-            restore()
-            print("正在读取二维 GT 并按复核坐标重新标定…", flush=True)
         gt, lp = calibrate(out, measured)
     phase = (REF if measured else SIM) / "phase.npy"
     report, baseline = {}, {}
-    plain = convert_file(gt, phase, out / "GT.bmp")
-    convert_file(gt, phase, out / "GT_LP.bmp", lp_file=lp, pixel_um=.25,
-                 max_gain=1, report=baseline)
+    # Unit gain leaves GT unchanged while scoring it against the same LP response.
+    plain = convert_file(gt, phase, out / "GT.bmp", lp_file=lp, pixel_um=.25,
+                         max_gain=1, report=baseline)
     corrected = convert_file(gt, phase, out / "GT_LP.bmp", lp_file=lp, pixel_um=.25,
-                             max_gain="auto", report=report)
+                             report=report)
     with (out / "scan.csv").open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(["增益上限", "模拟剂量RMSE", "灰度超限比例"])
         for row in [baseline] + report["scan"]:
             writer.writerow([row["max_gain"], row["rmse"], row["clip_ratio"]])
-    if measured:
-        for name, image in [("GT", plain), ("GT_LP", corrected)]:
-            with Image.open(REF / (name + ".bmp")) as ref:
-                np.testing.assert_array_equal(image, np.asarray(ref))
-        print("两张 BMP 与 0920 参考结果逐像素一致。")
+    expected = REF if measured else ROOT / "examples/expected"
+    for name, image in [("GT", plain), ("GT_LP", corrected)]:
+        with Image.open(expected / (name + ".bmp")) as ref:
+            np.testing.assert_array_equal(image, np.asarray(ref))
+    print("两张 BMP 与参考结果逐像素一致。")
     print(f"自动选择上限 {report['max_gain']:g} 倍，模拟剂量 RMSE "
           f"{baseline['rmse']:.5f} → {report['rmse']:.5f}，"
           f"灰度超限 {report['clip_ratio']:.2%}。\n输出目录 {out}\n")
