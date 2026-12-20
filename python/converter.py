@@ -186,8 +186,6 @@ def convert_array(model, values, input_type, wavelength_nm=650.0, refractive_ind
                     pixel_um = pitch
                 if not np.isclose(pixel_um, pitch):
                     raise ValueError(f"曝光像素与标定记录 {pitch:g} μm 不符，请检查配置。")
-        if report is not None:
-            report["pattern_id"] = lp_model.pattern_id
         return lp_model.render(dose, pixel_um, max_gain, report, progress)
     return quantize(dose, report)
 
@@ -242,8 +240,6 @@ def main():
                  args.pixel_um, args.max_gain, report,
                  lambda i, n, g: print(f"LP 模拟 {i}/{n}，上限 {g:g} 倍", flush=True), predict=args.predict)
     if args.lp:
-        if report.get("pattern_id") == "0920-reviewed":
-            print("注意：0920 轮廓与 1 μm 图案不一致，结果仅供复核。")
         print(scan_summary(report))
         print(f"GT + LP，频率上限 {report['f_max']:g} μm⁻¹，频率网格最大增益 {report['peak_gain']:.4g} 倍")
     else:

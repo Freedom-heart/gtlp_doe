@@ -7,8 +7,9 @@ from PIL import Image
 from scipy.io import loadmat, savemat
 
 from restore_gt import GT, LP, restore
-from review import EXAMPLES, MEASURED, ROOT, reviewed_metadata
+from review import EXAMPLES, MEASURED, ROOT, reviewed_design
 from audit_0920 import audit
+from calibrate import fit_pair
 from calibration import (
     auto_line, calibrate_gt, calibrate_lp, depth_trace, gt_map, lp_trace, profile, read_measurement,
 )
@@ -19,34 +20,42 @@ REF = MEASURED / "results"
 
 
 def calibrate(out, measured):
-    g, p = restore() if measured else ({}, {})
-    data, spacing = read_measurement(GT if measured else SIM / "measurements/gt.txt")
-    z = gt_map(data, True)
-    line = np.array(g["line_pixels"]) if measured else auto_line(z)
-    steps = g["spacing_um"] if measured else [spacing["X"], spacing["Y"]]
-    x, h = profile(z, line, *steps)
-    gt, _ = calibrate_gt(x, depth_trace(x, h, g.get("refs_um")),
-                         g.get("count", 35), g.get("width_um", 5))
-    gt.update(line_pixels=line, spacing_um=steps)
-    if measured:
-        gt.update(refs_um=g["refs_um"], **reviewed_metadata(g))
     gt_file, lp_file = out / "GT.mat", out / "LP.mat"
-    savemat(gt_file, gt)
-    x, h = lp_trace(read_measurement(LP if measured else SIM / "measurements/lp.csv")[0])
-    periods = np.array(p.get("periods_um", [2, 3, 4, 5, 6, 8, 10, 16, 60]))
-    lp, _ = calibrate_lp(x, depth_trace(x, h, p.get("refs_um")), GTModel(gt_file),
-                         periods, p.get("amp0", .25), p.get("bands_um"))
     if measured:
-        lp.update(refs_um=p["refs_um"], **reviewed_metadata(p))
-        for name, result, keys in [("GT", gt, ("dose", "dep_list")),
-                                   ("LP", lp, ("f0", "mod", "fit_r2"))]:
+        g, p = restore()
+        gt, lp = fit_pair(reviewed_design(), GT, LP, g, p)
+        for name, result, keys in [("GT", gt, ("dose", "dep_list", "pixel_um")),
+                                   ("LP", lp, ("f0", "mod", "all_fit_r2", "band_index", "pixel_um"))]:
             ref = loadmat(REF / f"{name}_0920.mat", squeeze_me=True)
             for key in keys:
                 np.testing.assert_allclose(result[key], ref[key], rtol=1e-7, atol=1e-9,
                                            err_msg=f"请复核 {name} 的 {key}")
+        savemat(gt_file, gt)
+    else:
+        data, spacing = read_measurement(SIM / "measurements/gt.txt")
+        z = gt_map(data, True)
+        line, steps = auto_line(z), [spacing["X"], spacing["Y"]]
+        x, h = profile(z, line, *steps)
+        gt, _ = calibrate_gt(x, depth_trace(x, h))
+        gt.update(line_pixels=line, spacing_um=steps)
+        savemat(gt_file, gt)
+        x, h = lp_trace(read_measurement(SIM / "measurements/lp.csv")[0])
+        lp, _ = calibrate_lp(x, depth_trace(x, h), GTModel(gt_file), [2,3,4,5,6,8,10,16,60])
     savemat(lp_file, lp)
     print(f"GT 最大深度 {gt['dep_list'][-1]:.4f} μm，LP 有效波段 {len(lp['mod'])} 个。")
     return gt_file, lp_file
+
+
+def write_lp_curve(path, lp_file, cap):
+    lp = loadmat(lp_file, squeeze_me=True)
+    mtf = lp["mod"]/max(lp["mod"])
+    gain = 1/mtf
+    values = np.column_stack([lp["band_index"], lp["periods_um"], lp["f0"], lp["mod"],
+                              mtf, gain, np.minimum(gain, cap), lp["fit_r2"], lp["bands_um"]])
+    header = (f"段号,周期_um,频率_per_um,未归一化调制度,归一化MTF,理论增益,上限{cap:g}倍时增益,"
+              "拟合R2,窗口起点_um,窗口终点_um")
+    np.savetxt(path, values, fmt="%.9g", delimiter=",", header=header,
+               comments="", encoding="utf-8-sig")
 
 
 def run(measured, raw):
@@ -59,7 +68,7 @@ def run(measured, raw):
         gt, lp = calibrate(out, measured)
     phase = (REF if measured else SIM) / "phase.npy"
     if measured:
-        print("注意：0920 的第 2～4 段与 1 μm 图案不符。按记录的 1 μm 像素演示，请先核实加工文件。")
+        print("0920 采用 0.5 μm 图案。首段 1 μm 周期信号较弱，补偿使用第 2～9 段。")
         audit(out / "period_check.csv", gt)
     pixel = GTModel(gt).pixel_um if measured else .25
     report, baseline = {}, {}
@@ -73,6 +82,8 @@ def run(measured, raw):
         writer.writerow(["增益上限", "模拟剂量RMSE", "灰度超限比例"])
         for row in [baseline] + report["scan"]:
             writer.writerow([row["max_gain"], row["rmse"], row["clip_ratio"]])
+    if measured:
+        write_lp_curve(out / "LP_curve.csv", lp, report["max_gain"])
     expected = REF if measured else SIM / "results"
     for name, image in [("GT", plain), ("GT_LP", corrected)]:
         with Image.open(expected / (name + ".bmp")) as ref:

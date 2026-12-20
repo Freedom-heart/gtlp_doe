@@ -5,13 +5,14 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
+from scipy.io import loadmat
 
 from audit_0920 import audit
 from calibrate import calibrate_pair
 from demo import instrument_pair
-from converter import GTModel, convert_file, prediction_paths
+from converter import GTModel, convert_file, prediction_paths, load_lp
 from patterns import Pattern
-from review import EXAMPLES, MEASURED
+from review import EXAMPLES, MEASURED, reviewed_design
 
 
 class PatternTests(unittest.TestCase):
@@ -51,7 +52,7 @@ class PatternTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"曝光像素"):
                     convert_file(root/"GT.mat",source,bmp,"height_um",root/"LP.mat",pixel_um=3)
 
-    def test_0920_frequency_mismatch(self):
+    def test_0920_corrected_periods(self):
         with tempfile.TemporaryDirectory() as folder:
             rows = audit(Path(folder)/"audit.csv")
         self.assertEqual(len(rows),9)
@@ -60,4 +61,35 @@ class PatternTests(unittest.TestCase):
             self.assertLess(row[4],.1)
             self.assertGreater(row[6],.55)
             self.assertAlmostEqual(row[7],period,delta=.06)
-        self.assertEqual(GTModel(MEASURED/"results/GT_0920.mat").pixel_um,1.)
+        design = Pattern.preset(.5)
+        self.assertEqual(reviewed_design(design).identity, design.identity)
+        with self.assertRaisesRegex(ValueError, "0.5 μm"):
+            reviewed_design(Pattern.preset(1))
+        self.assertEqual([row[5] for row in rows], list(design.periods_um))
+        self.assertAlmostEqual(rows[0][6], .0415, places=4)
+
+    def test_0920_model_and_compensation(self):
+        folder = MEASURED/"results"
+        gt_path, lp_path = folder/"GT_0920.mat", folder/"LP_0920.mat"
+        gt, lp = GTModel(gt_path), load_lp(lp_path)
+        self.assertEqual(gt.pixel_um, .5)
+        self.assertEqual(lp.pixel_um, .5)
+        self.assertEqual(lp.pattern_id, Pattern.preset(.5).identity)
+        self.assertEqual(gt.pattern_id, lp.pattern_id)
+        self.assertEqual(lp.f_max, .5)
+        data = loadmat(lp_path, squeeze_me=True)
+        np.testing.assert_array_equal(data["band_index"], np.arange(2,10))
+        np.testing.assert_array_equal(data["valid_mask"], [False]+[True]*8)
+        np.testing.assert_allclose(data["f0"], 1/np.array([2,3,4,6,8,10,16,60]))
+        with tempfile.TemporaryDirectory() as folder_name:
+            bmp = Path(folder_name)/"test.bmp"
+            report = {}
+            convert_file(gt_path,folder/"phase.npy",bmp,lp_file=lp_path,report=report,predict=True)
+            self.assertEqual(report["max_gain"],3.5)
+            self.assertAlmostEqual(report["rmse"],.51834756,places=6)
+            with Image.open(folder/"GT_LP.bmp") as expected, Image.open(bmp) as actual:
+                np.testing.assert_array_equal(np.asarray(actual),np.asarray(expected))
+            for actual,expected in zip(prediction_paths(bmp),prediction_paths(folder/"GT_LP.bmp")):
+                np.testing.assert_allclose(np.load(actual),np.load(expected))
+            with self.assertRaisesRegex(ValueError, "曝光像素"):
+                convert_file(gt_path,folder/"phase.npy",bmp,lp_file=lp_path,pixel_um=1.)

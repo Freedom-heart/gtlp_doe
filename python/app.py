@@ -233,8 +233,6 @@ class App:
                    f"深度超出 GT 范围 {report['depth_clipped']} 像素，灰度截断 {report['dose_clipped']} 像素。")
             if self.predict.get():
                 msg += "\n已另存 _depth_um.npy 和 _height_um.npy，均为模型预测，单位 μm。"
-            if report.get("pattern_id") == "0920-reviewed":
-                msg += "\n0920 的实测周期和 1 μm 图案不一致，仅供复核，曝光前请确认批次。"
             self.status.set(msg)
             table = f"\n\n{scan_summary(report)}\n" if lp else ""
             messagebox.showinfo("已生成曝光图", f"{msg}{table}\n{path}")

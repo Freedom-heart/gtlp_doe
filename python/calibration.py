@@ -239,7 +239,12 @@ def layout_bands(x, depth, design):
     return edges + np.column_stack((trim,-trim))
 
 
-def calibrate_lp(x, depth, gt, periods=None, amplitude=.25, bands=None, design=None):
+MIN_LP_R2 = .35
+
+
+def calibrate_lp(x, depth, gt, periods=None, amplitude=.25, bands=None, design=None,
+                 *, allow_weak=()):
+    """Fit every band. Only explicitly reviewed indices may fail the quality check."""
     if design is not None:
         if gt.pattern_id and gt.pattern_id != design.identity:
             raise ValueError("GT 和 LP 不是同一图案配置，请加载匹配的 GT。")
@@ -258,7 +263,7 @@ def calibrate_lp(x, depth, gt, periods=None, amplitude=.25, bands=None, design=N
     dose = gt.depth_to_dose(depth)
     amplitudes, scores = [], []
     low, high = gt.depth_limits
-    for period, (a, b) in zip(periods, bands):
+    for index, (period, (a, b)) in enumerate(zip(periods, bands), 1):
         mask = (x >= a) & (x <= b)
         t = x[mask]
         if t.size < 8 or t[-1]-t[0] < 1.5*period or np.median(np.diff(t)) >= period/2:
@@ -275,13 +280,22 @@ def calibrate_lp(x, depth, gt, periods=None, amplitude=.25, bands=None, design=N
         baseline = basis[:, 2:]
         trend = baseline @ np.linalg.lstsq(baseline, y, rcond=None)[0]
         score = 1. - np.var(y-basis@coeff)/max(np.var(y-trend), 1e-15)
-        if not np.isfinite(swing) or swing < 1e-8 or score < .35:
-            raise ValueError(f"{period:g} μm 波段拟合差，请核对周期、扫描方向或手动调整波段。")
+        if not np.isfinite([swing, score]).all():
+            raise ValueError(f"第 {index} 段出现非有限拟合值。")
+        if (swing < 1e-8 or score < MIN_LP_R2) and index not in allow_weak:
+            raise ValueError(f"第 {index} 段 {period:g} μm 拟合差，请核对周期、扫描方向或手动调整波段。")
         amplitudes.append(swing)
         scores.append(score)
-    mod = np.array(amplitudes)/(255.*amplitude)
-    result = dict(f0=1./periods, periods_um=periods, mod=mod, fit_r2=np.array(scores),
-                  bands_um=bands, amp0=amplitude, band_index=np.arange(1, len(periods)+1))
+    scores = np.asarray(scores)
+    amplitudes = np.asarray(amplitudes)
+    valid = (scores >= MIN_LP_R2) & (amplitudes >= 1e-8)
+    if valid.sum() < 2:
+        raise ValueError("至少需要两个有效波段。")
+    result = dict(f0=1./periods[valid], periods_um=periods[valid],
+                  mod=amplitudes[valid]/(255.*amplitude), fit_r2=scores[valid],
+                  bands_um=bands[valid], amp0=amplitude, band_index=np.flatnonzero(valid)+1,
+                  all_periods_um=periods, all_bands_um=bands, all_fit_r2=scores,
+                  all_mod=amplitudes/(255.*amplitude), valid_mask=valid)
     if design is not None:
         result.update(design.metadata())
     return result, bands

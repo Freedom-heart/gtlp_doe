@@ -49,6 +49,8 @@ class LPModel:
     def __init__(self, filename):
         data = loadmat(filename, squeeze_me=True, struct_as_record=False)
         self.pattern_id = str(data.get("pattern_id", ""))
+        if self.pattern_id == "0920-reviewed":
+            raise ValueError("旧版 0920 LP 的像素标注有误，请重新加载新版 0.5 μm 的 GT 和 LP 标定表。")
         self.pixel_um = float(data["pixel_um"]) if "pixel_um" in data else None
         if "lp_model" in data:
             model = data["lp_model"]

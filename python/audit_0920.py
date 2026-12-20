@@ -7,11 +7,11 @@ import numpy as np
 from PIL import Image
 from scipy.optimize import minimize_scalar
 
-from calibration import depth_trace, lp_trace, read_measurement
+from calibration import calibrate_lp, depth_trace, lp_trace, read_measurement
 from converter import GTModel
 from patterns import Pattern
 from restore_gt import LP, verify
-from review import EXAMPLES, MEASURED, ROOT
+from review import EXAMPLES, MEASURED, ROOT, reviewed_design
 
 
 def r2(x, y, f):
@@ -53,10 +53,13 @@ def audit(output, gt_path=MEASURED/"results/GT_0920.mat"):
         plans.append(design)
     review = verify(LP,"LP")
     x,h = lp_trace(read_measurement(LP)[0])
-    dose = GTModel(gt_path).depth_to_dose(depth_trace(x,h,review["refs_um"]))
+    gt = GTModel(gt_path)
+    depth = depth_trace(x,h,review["refs_um"])
+    dose = gt.depth_to_dose(depth)
+    result, windows = calibrate_lp(x, depth, gt, bands=review["bands_um"],
+                                   design=reviewed_design(), allow_weak=review["allow_weak"])
     rows = []
-    for i,window in enumerate(review["windows"]):
-        a,b = window["x_um"]
+    for i,(a,b) in enumerate(windows):
         sel = (x>=a)&(x<=b)
         t,y = x[sel],dose[sel]
         period, score = estimate(t,y)
@@ -64,16 +67,16 @@ def audit(output, gt_path=MEASURED/"results/GT_0920.mat"):
         for plan in plans:
             nominal = plan.periods_um[i]
             row.extend([nominal, round(r2(t,y,1/nominal),6)])
-        chosen = window["period_um"]
-        row.extend([round(period,5) if score>=.35 else "", round(score,5),
-                    chosen or "", 1/chosen if chosen else "", "复核采用" if chosen else "未确认，排除"])
+        chosen = result["all_periods_um"][i] if result["valid_mask"][i] else None
+        row.extend([round(period,5) if chosen else "", round(score,5) if chosen else "",
+                    chosen or "", 1/chosen if chosen else "", "复核采用" if chosen else "设计周期 1 μm，信号弱，排除"])
         rows.append(row)
     output = Path(output)
     output.parent.mkdir(parents=True,exist_ok=True)
     with output.open("w",encoding="utf-8-sig",newline="") as file:
         writer = csv.writer(file)
-        writer.writerow(["段号","起点_um","终点_um","1um图周期_um","1um图_R2","0.5um图周期_um",
-                         "0.5um图_R2","自由拟合周期_um","自由拟合_R2","采用周期_um","采用频率_per_um","状态"])
+        writer.writerow(["段号","起点_um","终点_um","原cal_lp周期_um","原cal_lp_R2","实际0.5um图周期_um",
+                         "实际0.5um图_R2","自由拟合周期_um","自由拟合_R2","采用周期_um","采用频率_per_um","状态"])
         writer.writerows(rows)
     return rows
 

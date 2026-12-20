@@ -11,7 +11,7 @@ from scipy.io import savemat
 from calibration import (auto_line, calibrate_gt, calibrate_lp, depth_trace,
                          gt_map, lp_trace, profile, read_measurement)
 from converter import GTModel
-from review import reviewed_windows, reviewed_metadata
+from review import reviewed_windows, reviewed_design
 from patterns import PERIODS_HALF, PERIODS_1
 
 PERIODS = tuple(" ".join(map(str, periods)) for periods in (PERIODS_1, PERIODS_HALF))
@@ -46,7 +46,7 @@ class Calibration(tk.Toplevel):
     def __init__(self, parent, kind, gt_path, on_save, design=None):
         super().__init__(parent)
         self.kind = kind
-        self.design = design
+        self.design = self.selected_design = design
         self.preset = None
         self.is_gt = kind == "GT"
         self.gt_path, self.on_save = gt_path, on_save
@@ -140,40 +140,29 @@ class Calibration(tk.Toplevel):
             self.path.set(filename)
             if self.is_gt:
                 self.instrument.set(Path(filename).suffix.lower() not in (".npy", ".mat"))
-            try:
-                preset = reviewed_windows(filename, self.kind)
-            except (OSError, ValueError, KeyError) as error:
-                self.hint.set(f"读取复核配置失败，请点重新分析使用自动模式。{error}")
-                return
-            if preset and self.design:
-                self.hint.set("0920 实测周期与 1 μm 图案不一致。请关闭本窗口，清除配置，再按复核坐标读取。")
-                return
-            if preset:
-                note = ("使用中心截面和人工复核的基底位置，避开右侧相邻图案。" if self.is_gt
-                        else "9 段中首段周期无法确认。其余 8 段与 1 μm 图的周期表不一致。按实测周期复核，曝光像素暂按 1 μm。")
-                if not messagebox.askyesno("匹配到 0920 实测文件", note + "是否载入这些参数并重新计算？", parent=self):
-                    preset = None
-            if preset:
-                self.skip.set("")
-                if self.is_gt:
-                    self.dx.set(str(preset["spacing_um"][0]))
-                    self.dy.set(str(preset["spacing_um"][1]))
-                    self.count.set(str(preset["count"]))
-                    self.width.set(str(preset["width_um"]))
-                else:
-                    self.periods.set(" ".join(map(str, preset["periods_um"])))
-                    self.amp.set(str(preset["amp0"]))
-                    self.reverse.set(False)
-            self.analyze(preset)
+            self.analyze()
 
-    def analyze(self, preset=None):
-        self.preset = preset
+    def analyze(self):
         self.invalidate()
         try:
             if not self.path.get():
                 raise ValueError("请先选择原始高度文件。")
-            if self.design and reviewed_windows(self.path.get(), self.kind):
-                raise ValueError("0920 数据请先清除图案配置，再使用复核坐标。")
+            preset = self.preset = reviewed_windows(self.path.get(), self.kind)
+            self.design = self.selected_design
+            if preset:
+                self.design = reviewed_design(self.selected_design)
+                self.skip.set("")
+                self.key.set("")
+                if self.is_gt:
+                    self.instrument.set(True)
+                    self.dx.set(str(preset["spacing_um"][0]))
+                    self.dy.set(str(preset["spacing_um"][1]))
+                    self.count.set(str(self.design.count))
+                    self.width.set(str(preset["width_um"]))
+                else:
+                    self.periods.set(" ".join(map(str, self.design.periods_um)))
+                    self.amp.set(str(self.design.amplitude))
+                    self.reverse.set(False)
             if self.design and self.is_gt and int(self.count.get()) != self.design.count:
                 raise ValueError("有效块数与当前图案配置不符。")
             data, spacing = read_measurement(self.path.get(), self.key.get().strip(),
@@ -200,7 +189,7 @@ class Calibration(tk.Toplevel):
             self.regions = np.ravel(preset["bands_um"]) if preset and not self.is_gt else None
             self.compute()
             if preset:
-                self.hint.set("已采用 0920 复核坐标。"+self.hint.get())
+                self.hint.set("0920 · 0.5 μm 图案，已载入复核坐标。"+self.hint.get())
         except Exception as exc:
             self.hint.set(f"读取失败　{exc}　请检查表头行数、变量和单位。")
 
@@ -234,18 +223,20 @@ class Calibration(tk.Toplevel):
                 result.update(line_pixels=self.ends, spacing_um=self.spacing)
             else:
                 bands = None if self.regions is None else np.reshape(self.regions, (-1, 2))
-                result, windows = calibrate_lp(self.x, depth, self.gt, self.p, float(self.amp.get()), bands, design=self.design)
+                result, windows = calibrate_lp(
+                    self.x, depth, self.gt, self.p, float(self.amp.get()), bands, design=self.design,
+                    allow_weak=self.preset["allow_weak"] if self.preset else ())
                 idx = np.argsort(result["f0"])
                 plot(self.fit, result["f0"][idx], result["mod"][idx]/max(result["mod"]),
                      "归一化 MTF  /  空间频率 μm⁻¹", dots=True)
-                summary = (f"识别 {len(windows)} 个波段，最低 R² 为 {min(result['fit_r2']):.3f}。"
-                           "请检查每个彩色区域只覆盖一组正弦波，确认周期顺序及基底。")
+                summary = (f"采用 {len(result['f0'])}/{len(windows)} 段，"
+                           f"有效频率上限 {max(result['f0']):g} μm⁻¹，最低 R² {min(result['fit_r2']):.3f}。")
+                for i in np.flatnonzero(~result["valid_mask"]):
+                    summary += f"第 {i+1} 段 R² {result['all_fit_r2'][i]:.3f}，不参与补偿。"
             plot(self.trace, self.x, depth, label, windows)
             self.hint.set(summary)
             if self.refs is not None:
                 result["refs_um"] = self.refs
-            if self.preset:
-                result.update(reviewed_metadata(self.preset))
             self.result = result
             self.save_btn.configure(state="normal")
         except Exception as exc:
