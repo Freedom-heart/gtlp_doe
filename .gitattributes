@@ -3,8 +3,8 @@
 *.bmp binary
 *.png binary
 *.npy binary
-data/0920/*.csv binary
-results/** -text
+examples/0920/measurements/*.csv binary
 examples/** -text
 *.bat -text whitespace=cr-at-eol
 SHA256SUMS text eol=lf
+examples/**/*.csv whitespace=cr-at-eol

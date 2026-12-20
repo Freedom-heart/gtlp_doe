@@ -1,111 +1,113 @@
-# DOE 灰度光刻标定与曝光图转换
+# GT / LP 标定与灰度光刻曝光图转换
 
 ## 1. 功能
 
-将 DOE 的**相位、高度或深度矩阵**转换为设备使用的 **8 位灰度 BMP 曝光图**。Python 程序提供中文界面和命令行，可直接加载已有的 MAT 标定表，也可以从仪器导出的高度数据重新标定。运行时无需 MATLAB。
+用一套 Python 工具完成 **生成联合标定图案 → 加工测量 → 读取 GT / LP 高度 → 建立标定表 → 补偿目标图案 → 输出曝光 BMP 和预测高度**。支持中文界面和命令行，无需 MATLAB。
 
-| 功能 | 输入 | 输出 |
-| --- | --- | --- |
-| GT 灰度标定 | 灰度块的**二维高度图** | 灰度与加工深度的对应关系，保存为 GT MAT |
-| LP 空间频率标定 | 周期图案的**一维高度轮廓**和同工艺 GT | 不同空间频率下的相对响应（MTF），保存为 LP MAT |
-| 图案转换 | 目标图案、GT 和可选的 LP | 仅 GT 或经过 LP 补偿的曝光图 |
-
-## 2. 处理流程
-
-1. **从 GT 建立灰度与深度的关系。** 在二维高度图中截取穿过灰度块的一条线，扣除基底倾斜，取各块中心窗口的深度中位数。程序合并非单调的测量点，生成可按深度反查灰度的曲线。
-2. **从 LP 估计细节衰减。** 用 GT 把一维轮廓的深度换算成等效灰度，按已知周期拟合各段波形，得到归一化的频率响应。周期越短，空间频率越高。
-3. **把目标图案换算成曝光灰度。** 弧度相位按 `高度 = 相位 × 波长 / [2π × (折射率 − 1)]` 计算。高度输入按 `目标深度 = GT 最大深度 − (高度 + 高度偏移)` 换算。直接输入深度时跳过这两步。随后用 GT 反查灰度。
-4. **按需启用 LP 补偿。** 程序在二维灰度图的频域中放大标定范围内被衰减的分量，保持直流和带外分量不变。默认比较 1.5、2、2.5、3、3.5、4 倍六档增益上限。每档先截断并量化到 0～255，再用 LP 模型模拟响应，选择带内剂量均方根误差（RMSE）最小的一档输出。
-
-已有同工艺的 GT 和 LP 文件时，可以直接从第 3 步开始。只需 GT 转换时，留空或清除 LP。
-
-## 3. 怎么使用
-
-### 安装与启动
-
-[下载当前分支的完整 ZIP](https://github.com/Freedom-heart/gtlp_doe/archive/refs/heads/release/gtlp-1.0.zip)，解压到可写目录。建议使用带 Tcl/Tk 的 64 位 Python 3.11～3.13。首次安装依赖需要联网。
-
-**Windows** 安装 Python 时勾选 `Add Python to PATH`。在解压后的根目录双击 `install.bat`，看到 `Done` 后选择需要的操作。
-
-| 双击文件 | 用途 |
+| 目录 | 内容 |
 | --- | --- |
-| `run.bat` | 打开中文界面，转换自己的图案或标定新数据 |
-| `demo.bat` | 自动运行两组示例，用现有 0920 标定表，无需解压 GT 原始数据 |
-| `rebuild_0920.bat` | 自动还原原始 CSV、复算 0920 标定表并核对参考结果，建议预留 2 GB 磁盘空间 |
+| [original](original) | 两套原版代码，包含 [MATLAB 标定程序](original/matlab_gtlp) 和[原版 Python 转换器](original/dlwl_gt_converter) |
+| [python](python) | 整合版程序、启动脚本、标定与转换工具、测试 |
+| [examples](examples) | [三档图案和参数表](examples/patterns)、[0920 实测 CSV 与标定结果](examples/0920)、[全模拟示例](examples/simulated) |
+
+**0920 数据存在一处需要核对的差异。** 1 μm 原图和原版 `cal_lp.m` 周期表一致。0920 实测九段中的第 2～4 段更符合 0.5 μm 图，第 1 段无法确认。程序保留九个段号，只用能确认的八段作演示。[查看逐段拟合结果](examples/0920/README.md)
+
+## 2. 完整流程
+
+### ① 生成 GTLP 联合图案
+
+GT 在左，LP 在右。GT 含 35 个从高到低的灰度块，首尾各有一个 255 定位块。LP 含九段余弦灰度条纹。每段的空间频率为 **f = 1 / T**，T 用 μm，f 用 μm⁻¹。每周期像素数为 **T / p**，p 是曝光像素边长。
+
+| 最小线宽 | 默认曝光像素 p | LP 周期 T（从左向右，μm） | 最高频率 | 依据 |
+| --- | --- | --- | --- | --- |
+| [0.5 μm](examples/patterns/0.5um) | 0.5 μm | 1、2、3、4、6、8、10、16、60 | 1 μm⁻¹ | 0.5 μm 原图 |
+| [1 μm](examples/patterns/1um) | 1 μm | 2、3、4、5、6、8、10、16、60 | 0.5 μm⁻¹ | 1 μm 原图 |
+| [2 μm](examples/patterns/2um) | 2 μm | 4、6、8、10、12、16、20、32、120 | 0.25 μm⁻¹ | 新设计，将 1 μm 档的 LP 周期和段宽加倍 |
+
+两个原图的第一段都是一个暗像素、一个亮像素循环，因此最小线宽对应半个周期。**曝光像素 1 μm 时，最短可表示周期为 2 μm**。如需 1 μm 完整周期，请设曝光像素 ≤ 0.5 μm。自定义时可分别填写最短周期和曝光像素。最短周期为 1 μm 时使用 0.5 μm 图的周期表，其他值按 1 μm 图等比例缩放周期和段宽。需要逐段指定时，编辑一份独立的 `pattern.json`，重新生成整套文件。
+
+程序输出 `GTLP.bmp`、`pattern.json`、`GT_blocks.csv` 和 `LP_bands.csv`。配置记录灰度块数、几何尺寸、曝光像素、周期、段宽和振幅。位置表列出每段频率、像素范围和相对位置。**每次加工都应保留本批实际曝光的 BMP 和配套配置。**
+
+### ② 加工和测量
+
+1. 按配置中的 μm/像素曝光 8 位灰度 BMP，保持原尺寸、灰度和方向。记录设备、镜头、功率、材料和显影条件。
+2. **GT 测二维高度。** 扫描整排灰度块及首尾定位块，左右保留未曝光区域，避免把右侧 LP 一起当作基底。导出二维高度 CSV，保留测量步长和单位。
+3. **LP 测一维轮廓。** 沿长轴从短周期扫到长周期，覆盖全部九段、间隔和两端基底。导出位置和高度两列 CSV，单位 μm。若方向相反，标定时勾选反向读取。测量步长应小于最短周期的一半，建议每周期采集多个点。
+
+### ③ 提取 GT 和 LP
+
+- **先标定 GT。** 沿二维高度图取截面，扣除基底倾斜，根据定位块和配置确定各灰度块中心，取中间 5 μm 窗口的深度中位数。单调校正后保存灰度与深度关系，供正向计算和反查使用。
+- **再标定 LP。** 用相同配置的段宽和间隔定位各段，按 GT 把深度反查成等效灰度。在指定周期上拟合正弦、余弦及线性背景，得到各段调制度和归一化响应 MTF。核对段号、周期和 R²。异常时重选基底或波段，避免将后续频率顺次前移。
+- 新标定表保存配置标识和曝光像素。程序检查 GT 和 LP 的配置是否匹配。相同图案可以用于不同工艺，仍须核对批次。历史 MAT 可直接加载，缺少曝光像素时需手填。
+
+### ④ 补偿目标并预测加工高度
+
+相位输入按 `高度 = 相位 × 波长 / [2π × (折射率 − 1)]` 换算，计算时波长先转为 μm。高度输入按 `深度 = GT 最大深度 − (高度 + 偏移)` 换算。深度输入直接用于 GT 反查。
+
+GT 反查得到目标灰度后，LP 按二维空间频率施加有上限的逆 MTF，直流和带外增益保持 1。默认比较 1.5、2、2.5、3、3.5、4 倍六档上限，按截断、量化后模拟的带内剂量 RMSE 选档。清除 LP 可只做 GT 转换。
+
+| 输出 | 含义 |
+| --- | --- |
+| `*.bmp` | 可用于曝光的 8 位灰度指令 |
+| `*_depth_um.npy` | 正向模拟深度。对量化 BMP 应用标定带内的 MTF，再用 GT 正向换算 |
+| `*_height_um.npy` | 预测高度，按 GT 最大深度减预测深度计算，单位 μm |
+
+勾选「另存模拟深度和高度」才会写入两份 NPY。LP 模型假设响应各向同性，预测仅保留标定带内和直流。实际加工高度需将补偿 BMP 再次曝光、显影、测量，并与同位置的目标高度比较。
+
+## 3. 怎么运行
+
+[下载当前分支 ZIP](https://github.com/Freedom-heart/gtlp_doe/archive/refs/heads/release/gtlp-1.0.zip) 并完整解压。Windows 建议安装 64 位 Python 3.11～3.13，勾选 PATH 和 Tcl/Tk。进入 [python](python) 目录，首次双击 `install.bat` 联网安装依赖，之后双击 `run.bat`。
+
+1. 点「生成或选择 GTLP 图案」，选择最小线宽或修改最短周期和曝光像素。点「生成并用于标定」并选一个新目录。已有样片可直接载入当时的 `pattern.json`，也可选择相同档位后点「仅用于标定」。
+2. 加工、测量后依次点「用二维高度图标定 GT」「用一维轮廓标定 LP」。核对截面、基底和窗口位置，确认后另存 MAT。使用纯高度矩阵时取消「仪器格式」并填写测量步长。
+3. 选择相位、高度或深度图，核对输入类型和单位。支持 NPY、NPZ、MAT 和常用灰度图片。8 位灰度相位按 0～255 对应 0～2π 处理。确认曝光像素与工艺相符，选择输出路径并生成 BMP。
+4. 已有标定表时直接选 GT，再选 LP。曝光像素取自标定记录，仪器扫描步长仅用于测量坐标。若提示深度越界或灰度截断，先检查单位和偏移，再核对标定范围。
 
 <details>
-<summary>macOS、Linux 和命令行用法</summary>
+<summary>命令行示例，可完整跑通 2 μm 模拟加工与标定</summary>
 
-在根目录执行以下命令。Linux 使用图形界面时需安装 Tk，例如 `python3-tk`。
+在仓库根目录执行。Linux 图形界面需要 Tk。Windows 安装后可用 `python\.venv\Scripts\activate.bat` 激活环境。
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r dlwl_gt_converter/requirements.txt
-python dlwl_gt_converter/app.py
+python -m pip install -r python/requirements.txt
+python python/app.py
 ```
 
-激活环境后也可以单独执行以下命令。Windows 在命令提示符中执行 `.venv\Scripts\activate.bat` 即可使用安装好的环境。
+以下示例使用新的输出目录。第 2 行模拟仪器导出，实际加工时换成真实 CSV。命令行默认读取首列为位置且需转置的 GT 仪器文件，LP 为位置、高度两列。
 
 ```bash
-# 快速示例
-python run_examples.py
-
-# 还原原始数据并复算标定结果
-python run_examples.py --raw
-
-# 用已有模型转换一张图案
-python dlwl_gt_converter/converter.py --gt results/GT_0920.mat --lp results/LP_0920.mat --input results/phase.npy --type phase --pixel-um 0.25 --max-gain auto --output outputs/my_dose.bmp
-
-# 自动化测试
-python -B -m unittest discover -s dlwl_gt_converter -v
+python python/patterns.py outputs/job/patterns --line-um 2
+python python/demo.py outputs/job/data --config outputs/job/patterns/pattern.json
+python python/calibrate.py outputs/job/patterns/pattern.json outputs/job/data/gt.csv outputs/job/data/lp.csv outputs/job/models
+python python/converter.py --gt outputs/job/models/GT.mat --lp outputs/job/models/LP.mat --input examples/simulated/phase.npy --type phase --output outputs/job/dose.bmp --predict
 ```
 
-省略 `--lp` 和 `--pixel-um` 可仅做 GT 转换。`--max-gain 2.5` 可指定固定上限。命令行会覆盖同名输出文件。
+自定义图案和测试命令如下。
+
+```bash
+python python/patterns.py outputs/custom --shortest-um 1.5 --pixel-um 0.25
+python python/audit_0920.py
+python python/run_examples.py --raw
+python -B -m unittest discover -s python -v
+```
 
 </details>
 
-### 用现有模型转换一张图
-
-1. 在「标定文件」中先选 [GT_0920.mat](results/GT_0920.mat)，再选 [LP_0920.mat](results/LP_0920.mat)。更换 GT 时界面会清空原来的 LP。
-2. 选择 [phase.npy](results/phase.npy)，输入类型选「相位（弧度）」。本例使用波长 **650 nm**、折射率 **1.62**、高度偏移 **0 μm**。
-3. 将「曝光像素」设为 **0.25 μm**，增益上限选「自适应（六档）」。另选输出路径，点击「生成 BMP（GT + LP）」。
-4. 如需对照，点击「清除 LP」，更换输出文件名，再点击「生成 BMP（仅 GT）」。
-
-**换成自己的图案时**，请填写实际波长、折射率和曝光图每个像素的物理边长。轮廓仪的测量步长只用于标定。灰度相位图按 0～255 对应 0～2π 读取，NPY、NPZ 和 MAT 默认按弧度相位读取。高度可选米或微米，深度用微米。若提示深度越界或灰度截断，请先核对单位、偏移和标定范围。
-
-### 从原始数据重新标定
-
-| 数据 | GT 文件 | LP 文件 | 取样方式 |
-| --- | --- | --- | --- |
-| [全模拟](examples/simulated) | `gt.txt` | `lp.csv` | 使用默认 GT 参数和第一组 LP 周期，共 9 段 |
-| [0920 实测](data/0920) | `gt_*.csv` | `lp_*.csv` | 先运行 `python restore_gt.py` 或 `rebuild_0920.bat`，两次匹配提示都选「是」 |
-
-1. 点「用二维高度图标定 GT」，选择 GT 文件。检查截面是否穿过整排灰度块，确认 35 个取样窗位于块中心后保存。使用自己的纯高度矩阵时取消「仪器格式」，填写列间距和行间距。
-2. 点「用一维轮廓标定 LP」，选择 LP 文件。两列按位置、高度读取，单列需另填测量步长。按实际样板核对周期顺序、归一化振幅和各段边界，保存后两个模型会自动填回主窗口。
-3. 选择对应的目标图案，按上面的转换步骤生成 BMP。请将新模型和图案另存，保留参考文件。
-
-0920 的 GT 原始文件以 5 个无损分卷保存。程序会校验两份 CSV 的 SHA-256，匹配后才提供[复核坐标](dlwl_gt_converter/review_0920.json)。GT 右侧有相邻图案，直接自动选基底会把最大深度高估到约 3.96 μm。「重新分析」会清除复核位置，重新选择原文件即可恢复。详见[取样位置图](results/sampling.png)和[复核记录](TEST_0920.txt)。
-
 ## 4. 示例结果
 
-两组示例使用同一张 **256 × 256 模拟相位图**。第一组使用模拟高度数据，第二组使用 0920 实测 GT 和 LP 标定表。运行 `demo.bat` 后，在 `outputs/simulated/` 和 `outputs/0920/` 中查看 `GT.bmp`、`GT_LP.bmp` 和逐档误差表 `scan.csv`。再次运行会更新这些文件。
+- **新建实验练习**　[2 μm 示例](examples/patterns/2um) 含联合 BMP、模拟 CSV、九段标定表、曝光 BMP 和预测高度。模拟数据来自生成图案的灰度采样，未做实体加工。
+- **0920 实测复核**　双击 `python/rebuild_0920.bat`，自动还原 GT 分卷，校验两份 CSV，重算标定并核对参考输出。建议预留 2 GB 磁盘空间。界面手动复核时先清除图案配置，匹配到 0920 后选择载入复核位置。详见[九段核对表](examples/0920/README.md)。
+- **快速演示**　双击 `python/demo.bat` 即可运行全模拟和 0920 两组示例，输出到 `outputs/`。重复运行会更新这个目录中的示例结果。
 
-| 标定数据 | GT 最大深度 | LP 有效周期数 | 自动上限 | 仅 GT 的 RMSE | GT + LP 的 RMSE |
+| 示例 | 曝光像素 | GT 最大深度 | LP 采用段数 | 自动上限 | 模拟剂量 RMSE，灰度级 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [全模拟](examples/expected/scan.csv) | 2.0007 μm | 9 | 3 倍 | 6.23148 | 0.50273 |
-| [0920 实测](results/simulation.csv) | 3.0338 μm | 8 | 4 倍 | 4.17498 | 2.62250 |
+| [原全模拟示例](examples/simulated/results) | 0.25 μm | 2.0007 μm | 9 | 3 倍 | 0.50273 |
+| [0920 实测标定与模拟相位](examples/0920/results) | 1 μm，按记录演示 | 3.0338 μm | 8 / 9 | 4 倍 | 0.48790 |
 
-### LP 补偿前后
+两组都使用 256 × 256 模拟相位、650 nm 波长、折射率 1.62、偏移 0。不同曝光像素对应不同物理尺寸。表内误差只衡量模型模拟的灰度剂量。
 
-![两组示例的曝光灰度图与同一水平截面的补偿前后对比](results/dose_comparison.png)
+![0920 的 GT 曲线和 LP 响应](examples/0920/results/curves.png)
 
-左侧显示各图左上角 96 × 96 像素，统一按 0～255 显示。右侧比较同一行的曝光灰度。0920 示例中，补偿使灰度范围从 **164～194** 扩展到 **143～215**。两组示例的灰度超限比例均为 0。表中 RMSE 的单位为灰度级，衡量模拟剂量误差。实际加工深度仍需用曝光样片验证。
-
-[仅 GT 的 BMP](results/GT.bmp) · [GT + LP 的 BMP](results/GT_LP.bmp) · [全模拟参考输出](examples/expected)
-
-### 0920 实测标定曲线
-
-![实测 GT 灰度与深度关系、LP 归一化响应及逆响应增益](results/curves.png)
-
-[GT 曲线](results/GT_curve.csv)由 [35 个灰度块](results/GT_35.csv)合并得到 32 个深度点。[LP 曲线](results/LP_curve.csv)保留 2、3、4、6、8、10、16、60 μm 共 8 个周期。1 μm 信号过弱已排除，2 μm 波段拟合 R² 约为 0.599，建议复测。4 倍是本图选出的增益上限，各频率的实际增益由 MTF 决定。
+[GT 标定表](examples/0920/results/GT_0920.mat) · [LP 标定表](examples/0920/results/LP_0920.mat) · [逐段拟合](examples/0920/results/period_check.csv) · [补偿曝光图](examples/0920/results/GT_LP.bmp) · [预测高度矩阵](examples/0920/results/GT_LP_height_um.npy)

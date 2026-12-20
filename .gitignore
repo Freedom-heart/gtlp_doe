@@ -1,5 +1,5 @@
 __pycache__/
 .venv/
 outputs/
-data/0920/gt_*.csv
-data/0920/*.tmp
+examples/0920/measurements/gt_*.csv
+examples/0920/measurements/*.tmp
