@@ -1,5 +1,7 @@
 """Interactive review of the automatic GT and LP calibration."""
 from pathlib import Path
+import json
+import hashlib
 import re
 import tkinter as tk
 from tkinter import filedialog, ttk, messagebox
@@ -38,6 +40,21 @@ def plot(canvas, x, y, label, windows=(), dots=False):
     if dots:
         for a, b in zip(xx, yy):
             canvas.create_oval(a-3, b-3, a+3, b+3, fill="#006b60", outline="")
+
+
+def reviewed_windows(filename, kind):
+    """Optional, manually reviewed coordinates only for these exact measurement files."""
+    config = Path(__file__).with_name("review_0920.json")
+    if not config.exists():
+        return None
+    preset = json.loads(config.read_text(encoding="utf-8"))[kind]
+    if Path(filename).stat().st_size != preset["bytes"]:
+        return None
+    digest = hashlib.sha256()
+    with open(filename, "rb") as source:
+        for chunk in iter(lambda: source.read(1024*1024), b""):
+            digest.update(chunk)
+    return preset if digest.hexdigest() == preset["sha256"] else None
 
 
 class Calibration(tk.Toplevel):
@@ -136,9 +153,30 @@ class Calibration(tk.Toplevel):
             self.path.set(filename)
             if self.is_gt:
                 self.instrument.set(Path(filename).suffix.lower() not in (".npy", ".mat"))
-            self.analyze()
+            try:
+                preset = reviewed_windows(filename, self.kind)
+            except (OSError, ValueError, KeyError) as error:
+                self.hint.set(f"读取复核配置失败，请点重新分析使用自动模式。{error}")
+                return
+            if preset:
+                note = ("使用中心截面和人工复核的基底位置，避开右侧相邻图案。" if self.is_gt
+                        else "使用人工复核的 8 个波段（2～60 μm），排除弱信号 1 μm，假定振幅 0.25。")
+                if not messagebox.askyesno("匹配到 0920 实测文件", note + "是否载入这些参数并重新计算？", parent=self):
+                    preset = None
+            if preset:
+                self.skip.set("")
+                if self.is_gt:
+                    self.dx.set(str(preset["spacing_um"][0]))
+                    self.dy.set(str(preset["spacing_um"][1]))
+                    self.count.set(str(preset["count"]))
+                    self.width.set(str(preset["width_um"]))
+                else:
+                    self.periods.set(" ".join(map(str, preset["periods_um"])))
+                    self.amp.set(str(preset["amp0"]))
+                    self.reverse.set(False)
+            self.analyze(preset)
 
-    def analyze(self):
+    def analyze(self, preset=None):
         self.invalidate()
         try:
             if not self.path.get():
@@ -152,7 +190,7 @@ class Calibration(tk.Toplevel):
                 if dx is None or dy is None:
                     raise ValueError("缺少采样间距，请填写测量 Δx 和 Δy。纯矩阵请取消“仪器格式”。")
                 self.spacing = dx, dy
-                self.ends = auto_line(self.z)
+                self.ends = np.array(preset["line_pixels"]) if preset else auto_line(self.z)
                 self.draw_line()
             else:
                 self.gt = GTModel(self.gt_path)
@@ -160,8 +198,11 @@ class Calibration(tk.Toplevel):
                 self.x, self.h = lp_trace(data, dx)
                 if self.reverse.get():
                     self.x, self.h = self.x[-1]-self.x[::-1], self.h[::-1]
-            self.refs = self.regions = None
+            self.refs = preset["refs_um"] if preset else None
+            self.regions = np.ravel(preset["bands_um"]) if preset and not self.is_gt else None
             self.compute()
+            if preset:
+                self.hint.set("已采用 0920 复核坐标。"+self.hint.get())
         except Exception as exc:
             self.hint.set(f"读取失败　{exc}　请检查表头行数、变量和单位。")
 
@@ -203,6 +244,8 @@ class Calibration(tk.Toplevel):
                            "请检查每个彩色区域只覆盖一组正弦波，确认周期顺序及基底。")
             plot(self.trace, self.x, depth, label, windows)
             self.hint.set(summary)
+            if self.refs is not None:
+                result["refs_um"] = self.refs
             self.result = result
             self.save_btn.configure(state="normal")
         except Exception as exc:

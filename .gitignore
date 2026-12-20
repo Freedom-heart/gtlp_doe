@@ -1,0 +1,5 @@
+__pycache__/
+.venv/
+outputs/
+data/0920/gt_*.csv
+data/0920/*.tmp

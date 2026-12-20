@@ -27,13 +27,13 @@ def read_measurement(filename, key="", skip=None):
         with path.open(encoding="utf-8-sig", errors="replace") as stream:
             header = [stream.readline() for _ in range(40)]
         for axis in ("X", "Y"):
-            match = re.search(axis + r" resolution \([XY]cv\)\s*=\s*([0-9eE.+-]+)", "".join(header), re.I)
+            match = re.search(axis + r" resolution \([XY]cv\)\s*=\s*[,;]?\s*([0-9eE.+-]+)", "".join(header), re.I)
             if match:
                 spacing[axis] = float(match.group(1))
         if skip is None:
             # Look for a run of numeric rows, not a single number in the metadata.
             def numeric(line):
-                fields = re.split(r"[,;\s]+", line.strip())
+                fields = re.split(r"[,;\s]+", line.strip().rstrip(",;"))
                 try:
                     return len(list(map(float, fields)))
                 except ValueError:
@@ -50,7 +50,16 @@ def read_measurement(filename, key="", skip=None):
             first = header[skip]
         delimiter = next((c for c in (",", ";", "\t") if c in first), None)
         with path.open(encoding="utf-8-sig", errors="replace") as stream:
-            array = np.genfromtxt(stream, skip_header=skip, delimiter=delimiter, ndmin=2)
+            rows = islice(stream, skip, None)
+            if delimiter and first.rstrip("\r\n").endswith(delimiter):
+                # LEXT appends a delimiter even after the last height.
+                rows = (line.rstrip("\r\n").removesuffix(delimiter) for line in rows)
+            try:
+                # Fast numeric path for large maps, without genfromtxt's Python tuples.
+                array = np.loadtxt(rows, delimiter=delimiter, ndmin=2)
+            except ValueError:
+                stream.seek(0)
+                array = np.genfromtxt(stream, skip_header=skip, delimiter=delimiter, ndmin=2)
         if array.shape[1] > 1 and np.isnan(array[:, -1]).all():
             array = array[:, :-1]
     if not np.isrealobj(array):

@@ -1,0 +1,11 @@
+*.part* binary
+*.mat binary
+*.bmp binary
+*.png binary
+*.npy binary
+data/0920/*.csv binary
+results/** -text
+examples/** -text
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.sh text eol=lf
