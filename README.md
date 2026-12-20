@@ -1,24 +1,65 @@
-# gtlp_doe
+# DOE 灰度光刻标定与曝光图转换 · v1.0.0
 
-将 DOE 目标相位、高度或深度转换为 8 位灰度曝光图。Python 桌面程序支持从 **二维 GT 高度图** 和 **一维 LP 高度轮廓** 标定，也能直接加载已有的 MATLAB 标定结果。原始脚本保留在 [matlab_gtlp](matlab_gtlp)。
+把目标相位、高度或深度转换为 8 位灰度曝光图。**GT 用二维高度图标定灰度与深度，LP 用一维高度轮廓标定不同空间频率的响应。** 主程序支持仅 GT 和 GT + LP 两种输出。
 
-## 启动
+[下载完整 ZIP](https://github.com/Freedom-heart/gtlp_doe/archive/refs/tags/v1.0.0.zip) · [迁移到实验室 Gitea](GITEA.md) · [0920 测试说明](TEST_0920.txt) · [取样位置图](results/sampling.png)
 
-进入 [dlwl_gt_converter](dlwl_gt_converter)。Windows 安装带 Tk 的 Python 3.9 或更新版本后，首次双击 `install.bat`，以后双击 `run.bat`。也可在该目录执行以下命令。
+## Windows 首次运行
+
+用有权限的账号登录 GitHub，下载 **v1.0.0**，完整解压到可写目录。以下入口都在解压后的根目录。保留 2 GB 以上磁盘空间便于安装和还原。Python 版无需 MATLAB。
+
+1. 安装 64 位 Python 3.11～3.13，勾选 **Add Python to PATH** 和 **Tcl/Tk**。首次双击 `install.bat`，联网创建本地虚拟环境并安装 NumPy、SciPy 和 Pillow。看到 Done 后关闭窗口。
+2. 双击 `demo.bat`。程序自动跑两组示例。打开 `outputs/simulated/` 和 `outputs/0920/`，对比仅 GT 的 `GT.bmp`、加 LP 的 `GT_LP.bmp` 和每档增益的 `scan.csv`。重复运行会更新这些输出。
+3. 双击 `run.bat` 打开中文界面。平时只需这一步。需要从原始 CSV 复算时，双击 `rebuild_0920.bat`，程序会合并分卷、校验两份 CSV、复算标定曲线并核对两张参考 BMP。大文件读取期间请等待。
+
+仅将发布包上传至内网仓库可直接运行 `upload.cmd`，只需 Git for Windows 和已授权的 SSH 密钥，详见 [GITEA.md](GITEA.md)。
+
+## 第一次在界面中转换
+
+1. 先选 [GT_0920.mat](results/GT_0920.mat)，再选 [LP_0920.mat](results/LP_0920.mat)。更换 GT 会清空 LP。
+2. 选择 [模拟相位 phase.npy](results/phase.npy)，类型选「相位（弧度）」。本例波长 650 nm，折射率 1.62，高度偏移 0 μm，曝光像素 0.25 μm，增益上限选「自适应（六档）」。
+3. 另选输出文件名，点击「生成 BMP（GT + LP）」。输出应与 [GT_LP.bmp](results/GT_LP.bmp) 一致。清除 LP，换一个输出名，再生成仅 GT 的 [对照图](results/GT.bmp)。
+4. 换成自己的图案时，核对输入单位、材料、波长和**实际曝光像素尺寸**。仅在工艺一致时复用这组标定表。建议先小样验证。
+
+## 两组示例和预期结果
+
+| 示例 | 输入和参考 | GT 最大深度 | LP 波段 | 自动上限 | 模拟剂量 RMSE（灰度级） |
+|---|---|---:|---:|---:|---:|
+| 全模拟 | [输入](examples/simulated) · [输出](examples/expected) | 2.0007 μm | 9 | 3 倍 | 6.23148 → 0.50273 |
+| 0920 实测标定 + 模拟相位 | [原始数据](data/0920) · [输出](results) | 3.0338 μm | 8 | 4 倍 | 4.17498 → 2.62250 |
+
+两个例子均为 256 × 256 的模拟相位，灰度超限比例均为 0。上限随输入图案变化。RMSE 衡量带内模拟剂量误差，实际加工深度需另做曝光测量。
+
+![0920 实测 GT、归一化 MTF 与补偿增益](results/curves.png)
+
+### 在界面中练习标定
+
+- **全模拟**　点「用二维高度图标定 GT」，选择 `examples/simulated/gt.txt`，检查 35 个窗口并保存。点「用一维轮廓标定 LP」，选择同目录的 `lp.csv` 和第一组周期，核对 9 个波段并保存。再选同目录的 `phase.npy`，使用上面的演示参数。可通过 `python dlwl_gt_converter/demo.py outputs/new_example` 在新目录生成数据。
+- **实测 0920**　先运行 `rebuild_0920.bat` 或 `python restore_gt.py`。在 `data/0920/` 中先选 `gt_*.csv` 标定、保存，再选 `lp_*.csv`。两次匹配提示都选「是」，载入[复核坐标](dlwl_gt_converter/review_0920.json)。复核后另存 MAT。点击「重新分析」会重置坐标，重新选择原文件即可恢复。
+- **注意**　GT 右侧有相邻图案，直接自动选基底会高估至约 3.96 μm。LP 采用 2、3、4、6、8、10、16、60 μm 共 8 个周期。1 μm 信号太弱已排除，2 μm 的拟合 R² 约 0.599，建议复测。请对照[取样图](results/sampling.png)与[标定表](results/LP_curve.csv)。复核坐标只匹配原始文件的 SHA-256。
+
+## macOS、Linux 或命令行
+
+在发布包根目录执行。Linux 如需界面，请安装系统对应的 Tk 包（如 python3-tk）。Windows 可将下面前两行换成根目录的 `install.bat` 和 `.venv\Scripts\activate.bat`（cmd）。
 
 ```bash
-python -m pip install -r requirements.txt
-python app.py
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r dlwl_gt_converter/requirements.txt
+python run_examples.py
+python dlwl_gt_converter/app.py
 ```
 
-### 先用模拟数据试一次
+以下命令可独立选用。第一条仅用 Python 标准库还原 GT，第二条自动完成还原和全流程复核。第三条直接转换一张图。省略 `--lp` 和 `--pixel-um` 可生成仅 GT 结果，用 `--max-gain 2.5` 可指定固定上限。请使用新的输出路径以免覆盖文件。
 
-在同一目录运行 `python demo.py`，生成新的 `demo_data` 文件夹。再次演示可用 `python demo.py demo_2` 指定新目录。
+```bash
+python restore_gt.py
+python run_examples.py --raw
+python dlwl_gt_converter/converter.py --gt results/GT_0920.mat --lp results/LP_0920.mat --input results/phase.npy --type phase --pixel-um 0.25 --max-gain auto --output outputs/my_dose.bmp
+python -B -m unittest discover -s dlwl_gt_converter -v
+```
 
-1. 点「用二维高度图标定 GT」，选 `gt.txt`。核对 35 个彩色取样窗和约 2 μm 的最大深度，确认保存。
-2. 点「用一维轮廓标定 LP」，选 `lp.csv`，使用第一组周期。核对 9 个波段，确认保存。两个模型都会自动填回主窗口。
-3. 选择 `phase.npy`，输入类型用弧度相位，波长 650 nm、折射率 1.62，**仅本演示**填写曝光像素 0.25 μm。点「生成 BMP（GT + LP）」。
-4. 默认输出为 `phase_dose.bmp`，尺寸 256 × 256。示例自动选择 3 倍上限，频率网格最大增益约 2.63 倍。清除 LP 并另选输出路径，可与仅 GT 的结果对比。
+单元测试使用模拟数据，无图形显示时界面测试会跳过。实测复算由 `--raw` 完成。原始 GT 为 523,957,815 字节，仓库内以 5 个 gzip 分卷无损保存。还原后可在 Linux 运行 `sha256sum -c SHA256SUMS` 检查数据与参考文件。请保留分卷，避免将还原后的大 CSV 再提交到 GitHub。
 
 ## 用测量数据标定
 
@@ -64,14 +105,3 @@ python app.py
 4. 选择未舍入的 RMSE 最小的一档。误差相同时优先选择灰度超限比例低的档位，仍相同则选较小上限。只保存获选的 BMP。界面和命令行都会显示各档误差与超限比例。
 
 超限比例指量化前小于 0 或大于 255 的像素占比。界面显示的是模拟曝光剂量误差，未经过 GT 正向模型换算为加工深度误差。六档均有明显超限时可试用更低的固定上限，并通过小样复测。清除 LP 可直接生成仅 GT 的对照图。
-
-### 命令行与测试
-
-在 `dlwl_gt_converter` 目录执行。仅做 GT 时省略 `--lp` 和 `--pixel-um`。省略 `--max-gain` 或填写 `auto` 时自动扫描，填写数值（例如 `--max-gain 2.5`）时使用固定上限。命令行会覆盖已有输出文件。
-
-```bash
-python converter.py --gt demo_data/gt_GT.mat --lp demo_data/lp_LP.mat --input demo_data/phase.npy --type phase --pixel-um 0.25 --max-gain auto --output demo_data/result.bmp
-python -B -m unittest -v
-```
-
-测试全用模拟数据，覆盖标定、两种扫描方向、界面交互、MATLAB 模型系数、六档扫描、8 位量化、频域与空间域 RMSE 对照、直流、带外频率和 BMP 回读。无图形显示时界面测试会跳过。

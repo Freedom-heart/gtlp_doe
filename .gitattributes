@@ -6,6 +6,8 @@
 data/0920/*.csv binary
 results/** -text
 examples/** -text
-*.bat text eol=crlf
-*.cmd text eol=crlf
+*.bat -text
+*.cmd -text
 *.sh text eol=lf
+MANIFEST.sha256 text eol=lf
+SHA256SUMS text eol=lf
