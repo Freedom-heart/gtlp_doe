@@ -3,9 +3,9 @@ import numpy as np
 from scipy import fft
 from scipy.io import loadmat
 if __package__:
-    from .fitting import LP_TYPES, mtf_function
+    from .fitting import LP_TYPES, function
 else:
-    from fitting import LP_TYPES, mtf_function
+    from fitting import LP_TYPES, function
 
 
 GAIN_CAPS = (1.5, 2., 2.5, 3., 3.5, 4.)
@@ -68,43 +68,19 @@ class LPModel:
             if hasattr(model,"f_min"):
                 lo = float(model.f_min)
                 if not 0 < lo < self.f_max or not np.isfinite(self.f_max) or self.kind not in LP_TYPES:
-                    raise ValueError("LP 模型频率范围或类型无效。")
-                self.fitted = mtf_function(self.kind,self.coeff,lo)
+                    raise ValueError("LP 频率范围无效或该模型已移除，请重新标定。")
+                if self.kind.startswith(("poly","exp")) and not getattr(model,"analytic",False):
+                    raise ValueError("此旧 LP 模型使用分段延拓，请用原始 CSV 重新标定。")
+                self.fitted = function(self.kind,self.coeff)
                 return
-            sizes = {"exp1": 2, "exp2": 4, "power1": 2, "power2": 3,
-                     "poly2": 3, "poly3": 4, "poly5": 6}
-            if self.kind not in sizes or self.coeff.size != sizes[self.kind]:
-                raise ValueError(f"不支持的 LP 拟合类型或系数个数不匹配（{self.kind}）。")
-            if not np.isfinite(self.coeff).all() or not np.isfinite(self.f_max) or self.f_max <= 0:
-                raise ValueError("LP 系数必须有限，f_max 必须为正数。")
-        elif "f0" in data and "mod" in data:
-            f = np.asarray(data["f0"], dtype=float).ravel()
-            m = np.asarray(data["mod"], dtype=float).ravel()
-            if (f.size != m.size or f.size < 2 or not np.isfinite(f).all()
-                    or not np.isfinite(m).all() or np.any(f < 0) or np.any(m <= 0)
-                    or np.unique(f).size != f.size):
-                raise ValueError("请检查 f0 和 mod，频率须非负且不重复，响应须为正，至少两对有效数据。")
-            idx = np.argsort(f)
-            self.freq, self.response = f[idx], m[idx] / m.max()
-            self.f_max = self.freq[-1]
-            self.kind = "samples"
-            if self.freq[0] > 0:
-                self.freq = np.r_[0., self.freq]
-                self.response = np.r_[1., self.response]
+            if self.kind not in LP_TYPES or not np.isfinite(self.f_max) or self.f_max<=0:
+                raise ValueError("LP 模型须为受支持的解析函数，f_max 须为正。请检查或重新标定。")
+            self.fitted = function(self.kind,self.coeff)
         else:
-            raise ValueError("请选择 cal_lp.m 的 lp_model 或含 f0 和 mod 的标定文件。")
+            raise ValueError("LP 仅含采样点或格式无效。请从测量 CSV 重新生成解析模型。")
 
     def mtf(self, f):
-        if hasattr(self,"fitted"):
-            return self.fitted(f)
-        if self.kind == "samples":
-            return np.interp(f, self.freq, self.response)
-        c = self.coeff
-        if self.kind.startswith("poly"):
-            return np.polyval(c, f)
-        if self.kind.startswith("exp"):
-            return sum(a * np.exp(b * f) for a, b in c.reshape(-1, 2))
-        return c[0] * f ** c[1] + (c[2] if self.kind == "power2" else 0.)
+        return self.fitted(np.asarray(f,dtype=float))
 
     def _prepare(self, dose, pixel_um):
         if pixel_um is None or not np.isfinite(pixel_um) or pixel_um <= 0:
@@ -126,7 +102,7 @@ class LPModel:
             with np.errstate(over="ignore", invalid="ignore"):
                 measured = self.mtf(radius[inside])
             if not np.isfinite(measured).all() or np.any(measured <= 0):
-                raise ValueError("标定范围内 MTF 出现非正值或无效值，请检查拟合，或改用 f0/mod 采样文件。")
+                raise ValueError("标定范围内 MTF 出现非正值或无效值，请检查拟合模型和有效频率。")
             response[start:start + 256][inside] = np.minimum(measured, 1.)
         return target, response, band
 

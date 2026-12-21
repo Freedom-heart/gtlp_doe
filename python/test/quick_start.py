@@ -25,7 +25,7 @@ GUIDE = """GTLP Studio 快速体验
 0920 实测复核
 test/result 包含 0.5 μm 实测曲线、点表、标定文件和软件截图。
 第 1 段信号弱，红叉表示未采用。查看 GT_compare.png 和 LP_compare.png 了解推荐依据。
-本版默认 GT 同曲线反求，LP 为 lorentz2。用这里的 GT.mat 和 LP.mat 转换 03-conversion 的 phase.npy，预计自动上限 4 倍。
+本版默认 GT 同曲线反求，LP 为 poly5。用这里的 GT.mat 和 LP.mat 转换 03-conversion 的 phase.npy，预计自动上限 3.5 倍。
 """
 
 if __name__ == "__main__":

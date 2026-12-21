@@ -7,7 +7,6 @@ import unittest
 
 import numpy as np
 from PIL import Image
-from scipy.io import loadmat
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from audit_0920 import audit
@@ -20,8 +19,8 @@ from review import EXAMPLES, MEASURED, reviewed_design
 
 def approve_example(kind,data):
     if kind=="GT":
-        return np.ones(len(data["raw_dose"]),bool),("pchip","pchip")
-    return data["valid_mask"],("linear",)
+        return np.ones(len(data["raw_dose"]),bool),("bernstein5","inverse")
+    return data["valid_mask"],("lorentz2",)
 
 
 class PatternTests(unittest.TestCase):
@@ -75,7 +74,7 @@ class PatternTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "0.5 μm"):
             reviewed_design(Pattern.preset(1))
         self.assertEqual([row[5] for row in rows], list(design.periods_um))
-        self.assertAlmostEqual(rows[0][6], .0415, places=4)
+        self.assertAlmostEqual(rows[0][6], .0427, places=4)
 
     def test_0920_model_and_compensation(self):
         folder = MEASURED/"results"
@@ -86,16 +85,19 @@ class PatternTests(unittest.TestCase):
         self.assertEqual(lp.pattern_id, Pattern.preset(.5).identity)
         self.assertEqual(gt.pattern_id, lp.pattern_id)
         self.assertEqual(lp.f_max, .5)
-        data = loadmat(lp_path, squeeze_me=True)
-        np.testing.assert_array_equal(data["band_index"], np.arange(2,10))
-        np.testing.assert_array_equal(data["valid_mask"], [False]+[True]*8)
-        np.testing.assert_allclose(data["f0"], 1/np.array([2,3,4,6,8,10,16,60]))
+        self.assertEqual(gt.mode,"logsoftplus / inverse")
+        self.assertEqual(lp.kind,"poly5")
+        self.assertEqual(lp.gt_id,gt.gt_id)
+        points = np.loadtxt(Path(__file__).parent/"result/LP_points.csv",delimiter=",",
+                            skiprows=1,usecols=(0,3))
+        np.testing.assert_array_equal(points[:,1],[0]+[1]*8)
+        np.testing.assert_array_equal(points[:,0],[1,2,3,4,6,8,10,16,60])
         with tempfile.TemporaryDirectory() as folder_name:
             bmp = Path(folder_name)/"test.bmp"
             report = {}
             convert_file(gt_path,folder/"phase.npy",bmp,lp_file=lp_path,report=report,predict=True)
             self.assertEqual(report["max_gain"],3.5)
-            self.assertAlmostEqual(report["rmse"],.51834756,places=6)
+            self.assertAlmostEqual(report["rmse"],.50080940,places=6)
             with Image.open(folder/"GT_LP.bmp") as expected, closing(Image.open(bmp)) as actual:
                 np.testing.assert_array_equal(np.asarray(actual),np.asarray(expected))
             for actual,expected in zip(prediction_paths(bmp),prediction_paths(folder/"GT_LP.bmp")):

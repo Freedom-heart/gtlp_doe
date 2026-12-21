@@ -67,12 +67,6 @@ def in_memory_gt(payload):
     return GTModel(buf)
 
 
-def fit_pair(design, gt_csv, lp_csv, g, p, reverse=False, dx=None, dy=None):
-    """Legacy sample-only regression, never exports a model."""
-    gt,measure = extract(design,gt_csv,lp_csv,g,p,reverse,dx,dy)
-    return gt,measure(in_memory_gt(gt))
-
-
 def approved(kind,data,choose):
     if choose is None:
         raise ValueError("请先检查并确认拟合模型。")

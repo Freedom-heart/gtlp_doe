@@ -1,10 +1,10 @@
-"""Rank interpolation on the current measured samples, independently of approval."""
+"""Rank analytic models on the current measured samples, independently of approval."""
 from dataclasses import dataclass
 import warnings
 
 import numpy as np
 from scipy.optimize import OptimizeWarning
-from fitting import GT_TYPES, LP_TYPES, gt_curves, lp_curve
+from fitting import GT_TYPES, LP_TYPES, gt_curve, gt_issue, lp_curve
 
 
 @dataclass
@@ -18,9 +18,8 @@ class Score:
 
 def evaluate(gt, data, mask, name):
     if gt:
-        curves,limits = gt_curves(data,mask,name,"pchip")
-        c = curves[0]
-        domain = limits[0]
+        c = gt_curve(data,mask,name)
+        domain = c.domain
     else:
         c = lp_curve(data,mask,name)
         domain = (0,c.x[-1])
@@ -28,7 +27,7 @@ def evaluate(gt, data, mask, name):
     if not np.isfinite(y).all():
         issue = "非有限值"
     elif gt:
-        issue = "回折" if np.any(np.diff(y)<0) else ("负深度" if y.min() < -1e-8 else "")
+        issue = gt_issue(c.name,c.coeff,c.domain)
     elif y.min()<=0 or y.max()>1+1e-8:
         issue = "超出范围"
     else:
@@ -86,12 +85,7 @@ def compare(kind,data,mask):
             score.status = "拟合失败" if np.isnan(score.rmse) else "留点失败"
     scores.sort(key=lambda r:r.validation if np.isfinite(r.validation) else np.inf)
     valid = [s for s in scores if np.isfinite(s.validation)]
-    best = None
-    if valid:
-        best = valid[0]
-        if gt and best.name=="linear":
-            best = next((s for s in valid if s.name!="linear" and
-                         s.validation<=1.05*best.validation+1e-12),best)
+    best = valid[0] if valid else None
     return scores,best,len(hold)
 
 
@@ -100,16 +94,12 @@ def description(curve):
     name,c = curve.name,curve.coeff
     if name=="inverse":
         return "沿正向曲线反求，无第二组系数"
-    if name in ("pchip","linear"):
-        x,y = np.split(c,2)
-        if name=="linear":
-            return "分段线性插值，节点 (x, y)\n"+"\n".join(f"{a:.10g}   {b:.10g}" for a,b in zip(x,y))
-        lines = ["pchip    t = x − 左端点，y = a t³ + b t² + c t + d    下列各段依次为 a, b, c, d"]
-        for a,b,v in zip(x,x[1:],curve.fn.c.T):
-            lines.append(f"[{a:.7g}, {b:.7g}]   "+"   ".join(f"{k:.9g}" for k in v))
-        return "\n".join(lines)
+    if name in ("logsoftplus","softplus"):
+        expr = "a ln(1 + b s) + d" if name=="logsoftplus" else "a s + d"
+        return (f"{name}    s = ln(1 + exp(k(x − h)))    y = {expr}\n"+
+                "    ".join(f"{v} = {z:.9g}" for v,z in zip("akhdb",c)))
     if name.startswith("poly") or name=="bernstein5":
         return f"{name}    y = Σ cᵢ xⁱ\n"+"   ".join(f"c{i} = {v:.10g}" for i,v in enumerate(c[::-1]))
     formula = dict(gaussian="exp(−a x²)",lorentz="1 / (1 + a x²)",lorentz2="(1 + a x²)^(−b)",
-                   exp1="a exp(b x)",exp2="a exp(b x) + c exp(d x)",power1="a x^b",power2="a x^b + c")
+                   exp1="a exp(b x)",exp2="a exp(b x) + c exp(d x)")
     return f"{name}    y = {formula[name]}\n"+"    ".join(f"{k} = {v:.10g}" for k,v in zip("abcd",c))

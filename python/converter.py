@@ -48,15 +48,14 @@ class GTModel:
                 kind = str(getattr(m,k+"_type"))
                 linked = k=="gt" and kind=="inverse"
                 if not linked and kind not in GT_TYPES:
-                    raise ValueError("未知 GT 模型。")
+                    raise ValueError("GT 模型已移除或不受支持，请用原始 CSV 重新标定。")
                 coeff = np.array([]) if linked else _array(getattr(m,k+"_coeff")).ravel()
                 bounds = _array(getattr(m,k+"_x")).ravel()
                 if bounds.size != 2 or not np.isfinite(bounds).all() or bounds[0]>=bounds[1]:
                     raise ValueError("无效 GT 拟合范围。")
                 digest.update(kind.encode()+np.r_[bounds,coeff].astype("<f8").tobytes())
                 if linked:
-                    nodes = _array(m.dose_coeff).ravel() if m.dose_type=="linear" else None
-                    fn = invert_forward(self.dose_fn,self.dose_limits,nodes)
+                    fn = invert_forward(str(m.dose_type),_array(m.dose_coeff).ravel(),self.dose_limits)
                 else:
                     fn = function(kind,coeff)
                 setattr(self,k+"_fn",fn)
@@ -90,54 +89,23 @@ class GTModel:
             self.dose_limits = dose_range[[0,-1]]
             self.mode = "polynomial"
             return
-        if "dose" in data and "dep_list" in data:
-            dose = _array(data["dose"]).reshape(-1)
-            depth = _array(data["dep_list"]).reshape(-1)
-        elif "dose" in data and "depth" in data:
-            dose = _array(data["dose"]).reshape(-1)
-            depth = _array(data["depth"]).reshape(-1)
-        else:
-            raise ValueError("GT 文件格式不受支持")
-        if dose.size != depth.size:
-            raise ValueError("GT 灰度与深度数据长度不同。")
-        valid = np.isfinite(dose) & np.isfinite(depth) & (dose >= 0) & (dose <= 255)
-        dose = dose[valid]
-        depth = depth[valid]
-        if dose.size < 2:
-            raise ValueError("GT 数据不足")
-        dose_order = np.argsort(dose)
-        self.max_depth_um = float(np.interp(255.0, dose[dose_order], depth[dose_order]))
-        depth_order = np.argsort(depth)
-        inverse_depth, unique_indices = np.unique(depth[depth_order], return_index=True)
-        if inverse_depth.size < 2:
-            raise ValueError("GT 至少需要两个不同深度。")
-        self.inverse_depth = inverse_depth
-        self.inverse_dose = dose[depth_order][unique_indices]
-        self.forward_dose = dose[dose_order]
-        self.forward_depth = depth[dose_order]
-        self.mode = "samples"
+        raise ValueError("GT 仅含采样点或格式无效。请从测量 CSV 重新生成解析模型。")
 
     def dose_to_depth(self, dose):
-        if hasattr(self,"dose_fn"):
-            return np.maximum(0.,self.dose_fn(np.clip(dose,*self.dose_limits)))
-        if self.mode == "polynomial":
-            return _polyval(np.clip(dose, *self.dose_limits), self.dose_coefficients)
-        return np.interp(dose, self.forward_dose, self.forward_depth)
+        dose = np.clip(dose,*self.dose_limits)
+        if self.mode=="polynomial":
+            return _polyval(dose,self.dose_coefficients)
+        return np.maximum(0.,self.dose_fn(dose))
 
     def depth_to_dose(self, depth_um):
-        if hasattr(self, "gt_fn"):
-            return np.clip(self.gt_fn(np.clip(depth_um,*self.gt_limits)),*self.dose_limits)
-        depth_um = np.asarray(depth_um, dtype=np.float64)
-        if self.mode == "polynomial":
-            values = np.clip(depth_um, self.inverse_min, self.inverse_max)
-            return _polyval(values, self.inverse_coefficients)
-        return np.interp(depth_um, self.inverse_depth, self.inverse_dose)
+        depth = np.clip(depth_um,*self.depth_limits)
+        if self.mode=="polynomial":
+            return _polyval(depth,self.inverse_coefficients)
+        return np.clip(self.gt_fn(depth),*self.dose_limits)
 
     @property
     def depth_limits(self):
-        if hasattr(self,"gt_fn") or self.mode == "polynomial":
-            return self.inverse_min, self.inverse_max
-        return self.inverse_depth[0], self.inverse_depth[-1]
+        return self.inverse_min,self.inverse_max
 
     def height_to_dose(self, height_um):
         return self.depth_to_dose(self.max_depth_um - np.asarray(height_um, dtype=np.float64))

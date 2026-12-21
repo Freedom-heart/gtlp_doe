@@ -103,7 +103,7 @@ class FitReview(tk.Toplevel):
             c.bind("<Configure>",self.paint)
             self.charts.append(c)
         panel = tk.Frame(tabs,bg=CARD,padx=8,pady=6)
-        tabs.add(panel,text="模型比较与推荐")
+        tabs.add(panel,text="解析模型比较与推荐")
         subtitle = "GT 正向深度（μm）" if gt else "归一化 MTF（无量纲）"
         label(panel,subtitle+"    ·    按留点 RMSE 升序，双击可试用",13,INK,True).pack(anchor="w")
         self.rule = label(panel,"",12,MUTED,wraplength=590,justify="left")
@@ -172,11 +172,11 @@ class FitReview(tk.Toplevel):
         if self.best:
             self.recommend.state(["!disabled"])
             text = f"推荐 {self.best.name}    ·    留点 RMSE {self.best.validation:.5g}"
-            text += "    ·    优先平滑（距最低值 ≤ 5%）" if self.best is not rows[0] else "    ·    合格模型中最低"
+            text += "    ·    合格解析模型中最低"
         else:
             text = "无可靠推荐，请检查取样和范围。当前模型仅供预览。"
         self.rationale.config(text=text)
-        rule = ("深度非负且单调。误差距最低值 5% 内优先一阶连续模型。" if self.kind=="GT"
+        rule = ("深度非负，全范围斜率为正，选留点误差最小的解析模型。" if self.kind=="GT"
                 else "要求 0 < MTF ≤ 1 且不随频率上升，选留点误差最小的模型。")
         self.rule.config(text=f"{text}\n固定端点和归一化参考，逐个留出 {n} 个内部点验证。"+rule)
 
@@ -236,12 +236,15 @@ class FitReview(tk.Toplevel):
             if self.kind=="GT":
                 back = "同曲线反求，无独立系数" if self.models[1]=="inverse" else "独立拟合 "+self.models[1]
                 text = f"正向 {self.models[0]}（x 灰度，y 深度 μm）    反向 {back}\n"+description(curves[0])
+                if self.models[1]=="inverse" and self.models[0] in ("logsoftplus","softplus"):
+                    s = "(exp((y − d)/a) − 1)/b" if self.models[0]=="logsoftplus" else "(y − d)/a"
+                    text += f"\n反向    s = {s}    x = h + ln(exp(s) − 1)/k"
+                elif self.models[1]=="inverse":
+                    text += "\n反向    求解单调多项式 F(x) = y，不使用插值表。"
                 if self.models[1]!="inverse":
                     text += "\n反向（x 深度 μm，y 灰度）\n"+description(curves[1])
             else:
                 text = "x 为空间频率（μm⁻¹），y 为 MTF\n"+description(curves[0])
-                if curves[0].name.startswith(("poly","power","exp")):
-                    text += f"\n低于 {curves[0].x[0]:.6g} μm⁻¹ 时线性接至 (0, 1)"
             self.coefficients(text)
             if np.any(self.mask & ~self.initial):
                 notes.append("已重新纳入弱信号，请检查段 R² 和反算灰度。")

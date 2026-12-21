@@ -14,6 +14,7 @@ from calibration import (auto_line, calibrate_gt, calibrate_lp, depth_trace,
                          gt_map, lp_trace, profile, read_measurement)
 from converter import GTModel, convert_array, convert_file, load_lp
 from demo import simulate
+from fitting import fit
 
 
 class WorkflowTests(unittest.TestCase):
@@ -30,12 +31,12 @@ class WorkflowTests(unittest.TestCase):
         cls.lp_file = cls.folder/"lp.mat"
         x, h = profile(cls.z, auto_line(cls.z), spacing["X"], spacing["Y"])
         cls.gt_data, _ = calibrate_gt(x, depth_trace(x, h))
-        savemat(cls.gt_file, cls.gt_data)
+        savemat(cls.gt_file,fit("GT",cls.gt_data,np.ones(35,bool),("bernstein5","inverse"))[0])
         cls.gt = GTModel(cls.gt_file)
         cls.x, cls.h = lp_trace(read_measurement(cls.folder/"lp.csv")[0])
         cls.periods = np.array([2, 3, 4, 5, 6, 8, 10, 16, 60])
         cls.lp_data, cls.bands = calibrate_lp(cls.x, depth_trace(cls.x, cls.h), cls.gt, cls.periods)
-        savemat(cls.lp_file, cls.lp_data)
+        savemat(cls.lp_file,fit("LP",cls.lp_data,cls.lp_data["valid_mask"],("exp1",))[0])
 
     def model(self, fit, coeff, f_max=.5):
         path = self.folder/"model.mat"
@@ -79,8 +80,8 @@ class WorkflowTests(unittest.TestCase):
             np.testing.assert_array_equal(corrected, np.asarray(image))
         self.assertEqual(report["dose_clipped"], 0)
         before, after = [abs(np.fft.fft2(a)) for a in [plain, corrected]]
-        self.assertAlmostEqual(after[0, 32]/before[0, 32], np.exp(1-2/60), delta=.04)
-        self.assertAlmostEqual(after[4, 0]/before[4, 0], np.exp(2/16-2/60), delta=.04)
+        self.assertAlmostEqual(after[0, 32]/before[0, 32], np.exp(-load_lp(self.lp_file).coeff[1]/2), delta=.04)
+        self.assertAlmostEqual(after[4, 0]/before[4, 0], np.exp(-load_lp(self.lp_file).coeff[1]/16), delta=.04)
         self.assertLess(abs(plain.mean()-corrected.mean()), .1)
 
     def test_adaptive_scores_only_quantized_images_against_full_fft(self):
@@ -151,8 +152,6 @@ class WorkflowTests(unittest.TestCase):
         for kind, coeff, expected in [
             ("exp1", [1, -2], np.exp(-2*f)),
             ("exp2", [.4, -2, .6, -4], .4*np.exp(-2*f)+.6*np.exp(-4*f)),
-            ("power1", [.5, -.1], .5*f**(-.1)),
-            ("power2", [-.8, 1, 1], 1-.8*f),
             ("poly2", [1, -2, 1], (1-f)**2),
             ("poly3", [-1, 0, 0, 1], 1-f**3),
             ("poly5", [-1, 0, 0, 0, 0, 1], 1-f**5),
