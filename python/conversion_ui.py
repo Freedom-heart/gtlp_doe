@@ -54,10 +54,10 @@ class ConversionPage(Page):
         model = GTModel(path) if var is self.gt else load_lp(path)
         if var is self.gt:
             self.lp.set("")
-            self.status.set(f"GT 深度范围 {model.depth_limits[0]:.3f} ～ {model.depth_limits[1]:.3f} μm。请搭配同一工艺的 LP。")
+            self.status.set(f"GT {model.mode} · 深度范围 {model.depth_limits[0]:.3f} ～ {model.depth_limits[1]:.3f} μm。请搭配同一工艺的 LP。")
             self.pixel.set("")
         else:
-            self.status.set(f"LP 上限 {model.f_max:g} μm⁻¹。请核对曝光像素，勿填仪器测量步长。")
+            self.status.set(f"LP {model.kind} · 上限 {model.f_max:g} μm⁻¹。请核对曝光像素，勿填仪器测量步长。")
         if model.pixel_um is not None:
             self.pixel.set(f"{model.pixel_um:g}")
         var.set(path)

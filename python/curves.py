@@ -24,18 +24,20 @@ def face(size):
     return ImageFont.load_default(size=size), False
 
 
-def plot(kind, data, profile, width=820, height=210, scale=2, band=None):
+def plot(kind, data, profile, width=820, height=210, scale=2, band=None, trace="depth_um"):
     """Draw at double resolution. Scaling never changes the fit or pick coordinates."""
     gt = kind == "GT"
     valid = data.get("valid_mask")
     if profile:
-        x, y = data["distance_um"], data["depth_um"]
+        x, y = data["distance_um"], data[trace]
         windows = data.get("windows_um", ())
         if band is not None:
             a, b = windows[band]
             keep = (x >= a) & (x <= b)
             x, y = x[keep], y[keep]
         title = ("去倾斜深度 (μm)", "Levelled depth (um)")
+        if trace=="dose_trace":
+            title = ("反算灰度", "Inverse GT dose")
         xlabel = ("距离 (μm)", "Distance (um)")
         legend = ("底色为取样窗", "Shading: samples")
         xmin, xmax = x[0], x[-1]
@@ -61,6 +63,11 @@ def plot(kind, data, profile, width=820, height=210, scale=2, band=None):
         legend = ("圆点采用 / 叉号排除", "Used / x excluded") if not valid.all() else ("全部采用", "All used")
         xmin, xmax, ymin, ymax = 0, x.max(), 0, max(1, y.max())
 
+    if not profile and "preview_xy" in data:
+        fit_x,fit_y = data["preview_xy"]
+        valid = data["selected"]
+        legend = ("/".join(data["models"]),)*2
+        ymin,ymax = min(ymin,fit_y.min()),max(ymax,fit_y.max())
     image = Image.new("RGB", (width*scale, height*scale), "white")
     pen = ImageDraw.Draw(image)
     small, chinese = face(14*scale)
@@ -110,6 +117,11 @@ def plot(kind, data, profile, width=820, height=210, scale=2, band=None):
             hi = np.maximum.reduceat(yy,edges)
             xx, yy = np.repeat(xx[edges],2), np.column_stack((lo,hi)).ravel()
         line(zip(xx,yy), LINE, 1.25)
+        for peak,valley in data.get("peaks", ()):
+            for idx,color in ((peak,ALERT),(valley,TEAL)):
+                if idx>=0 and xmin<=data["distance_um"][idx]<=xmax:
+                    a,b = u(data["distance_um"][idx])*scale,v(data[trace][idx])*scale
+                    pen.ellipse((a-7,b-7,a+7,b+7),fill=color)
         for a in data.get("refs_um", ()):
             if xmin <= a <= xmax:
                 line([(u(a),top),(u(a),bottom)], "#dc8e29", 1.5)

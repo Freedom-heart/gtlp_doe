@@ -148,11 +148,15 @@ def runs(mask):
     return np.flatnonzero(np.diff(np.r_[False, mask, False])).reshape(-1, 2)
 
 
-def calibrate_gt(x, depth, count=35, width=5., markers=None, design=None):
+def calibrate_gt(x, depth, count=35, width=5., markers=None, design=None, *,
+                 mean=False, direction="自动", layout="双定位块"):
+
     if design is not None:
         count = design.count
     if count < 3 or count > min(256, len(x)//2):
         raise ValueError("请核对有效灰度块数，不含首尾两个定位块。")
+    if markers is None and layout!="双定位块":
+        raise ValueError("请点重选定位块，缺少定位块的一端点选最外侧有效块。")
     if markers is None:
         smooth = ndimage.median_filter(depth, size=3)
         blocks = runs(smooth > .55 * np.percentile(smooth, 99))
@@ -162,7 +166,8 @@ def calibrate_gt(x, depth, count=35, width=5., markers=None, design=None):
         markers = [np.mean(x[a:b]) for a, b in [blocks[0], blocks[-1]]]
     if len(markers) != 2 or markers[0] >= markers[1]:
         raise ValueError("请从左到右点击两个定位块中心。")
-    centers = np.linspace(*markers, count + 2)[1:-1]
+    left,right = {"双定位块":(1,1),"仅左端":(1,0),"仅右端":(0,1),"无定位块":(0,0)}[layout]
+    centers = np.linspace(*markers, count+left+right)[left:left+count]
     if design is not None:
         pitch = design.pitch*design.pixel_um
         if abs(centers[1]-centers[0]-pitch) > .08*pitch or width > design.gt_side_um:
@@ -173,8 +178,9 @@ def calibrate_gt(x, depth, count=35, width=5., markers=None, design=None):
     pos = np.searchsorted(x, windows)
     if np.any(pos[:, 1] <= pos[:, 0]):
         raise ValueError("取样窗内无数据，请增大取样宽度或检查采样间距。")
-    measured = np.array([np.median(depth[a:b]) for a, b in pos])
-    reversed_scan = measured[0] > measured[-1]
+    statistic = np.mean if mean else np.median
+    measured = np.array([statistic(depth[a:b]) for a, b in pos])
+    reversed_scan = (measured[0] > measured[-1]) if direction=="自动" else direction=="递减"
     if reversed_scan:
         measured = measured[::-1]
     # Same integer levels as generate_GT.m, without the two marker blocks.
@@ -182,20 +188,8 @@ def calibrate_gt(x, depth, count=35, width=5., markers=None, design=None):
     measured = measured - measured[0]
     if measured[-1] <= 0 or np.corrcoef(levels, measured)[0, 1] < .8:
         raise ValueError("灰度与深度相关性过低，请检查截面、基底、定位块和块数。")
-    # Pool adjacent violators, then keep one inverse value per depth plateau.
-    pools = []
-    for value in measured:
-        pools.append((value, 1))
-        while len(pools) >= 2 and pools[-2][0] > pools[-1][0]:
-            b, nb = pools.pop()
-            a, na = pools.pop()
-            pools.append(((a*na + b*nb)/(na+nb), na+nb))
-    fit = np.maximum(0., np.repeat([v for v, n in pools], [n for v, n in pools]))
-    unique, first, size = np.unique(fit, return_index=True, return_counts=True)
-    if unique.size < 3:
-        raise ValueError("有效深度不足三个，请检查定位和测量范围。")
-    dose = (levels[first] + levels[first + size - 1]) / 2
-    dose[0], dose[-1] = 0., 255.
+    from fitting import gt_nodes
+    dose,unique = gt_nodes(levels,measured)
     result = dict(dose=dose, dep_list=unique, raw_dose=levels, raw_depth=measured,
                   centers_um=centers, descending=int(reversed_scan),
                   distance_um=x, depth_um=depth, windows_um=windows)
@@ -244,7 +238,7 @@ MIN_LP_R2 = .35
 
 
 def calibrate_lp(x, depth, gt, periods=None, amplitude=.25, bands=None, design=None,
-                 *, allow_weak=()):
+                 *, allow_weak=(), prominence=None):
     """Fit every band. Only explicitly reviewed indices may fail the quality check."""
     if design is not None:
         if gt.pattern_id and gt.pattern_id != design.identity:
@@ -262,7 +256,12 @@ def calibrate_lp(x, depth, gt, periods=None, amplitude=.25, bands=None, design=N
     if bands.shape != (len(periods), 2) or np.any(np.diff(bands.ravel()) <= 0):
         raise ValueError("请从左到右选择每个波段的起点、终点，数量应对应周期列表。")
     dose = gt.depth_to_dose(depth)
-    amplitudes, scores = [], []
+    amplitudes, scores, peaks = [], [], []
+    if prominence is not None:
+        from scipy.signal import find_peaks
+        prominence = np.broadcast_to(np.asarray(prominence,float),periods.shape)
+        if not np.isfinite(prominence).all() or np.any(prominence<0):
+            raise ValueError("峰显著性应为非负数，每段一个或全部共用一个。")
     low, high = gt.depth_limits
     for index, (period, (a, b)) in enumerate(zip(periods, bands), 1):
         mask = (x >= a) & (x <= b)
@@ -281,15 +280,28 @@ def calibrate_lp(x, depth, gt, periods=None, amplitude=.25, bands=None, design=N
         baseline = basis[:, 2:]
         trend = baseline @ np.linalg.lstsq(baseline, y, rcond=None)[0]
         score = 1. - np.var(y-basis@coeff)/max(np.var(y-trend), 1e-15)
+        if prominence is not None:
+            samples = np.flatnonzero(mask)
+            hi,lo = [find_peaks(sign*depth[mask],prominence=prominence[index-1])[0]
+                     for sign in (1,-1)]
+            if len(hi) and len(lo):
+                pair = samples[[hi[0],lo[0]]]
+                swing = dose[pair[0]]-dose[pair[1]]
+                peaks.append(pair)
+            else:
+                peaks.append([-1,-1])
+                swing = 0.
         if not np.isfinite([swing, score]).all():
             raise ValueError(f"第 {index} 段出现非有限拟合值。")
-        if (swing < 1e-8 or score < MIN_LP_R2) and index not in allow_weak:
+        if (swing < 1e-8 or score < MIN_LP_R2) and index not in allow_weak and prominence is None:
             raise ValueError(f"第 {index} 段 {period:g} μm 拟合差，请核对周期、扫描方向或手动调整波段。")
         amplitudes.append(swing)
         scores.append(score)
     scores = np.asarray(scores)
     amplitudes = np.asarray(amplitudes)
     valid = (scores >= MIN_LP_R2) & (amplitudes >= 1e-8)
+    if prominence is not None:
+        valid = amplitudes >= 1e-8
     if valid.sum() < 2:
         raise ValueError("至少需要两个有效波段。")
     result = dict(f0=1./periods[valid], periods_um=periods[valid],
@@ -300,4 +312,9 @@ def calibrate_lp(x, depth, gt, periods=None, amplitude=.25, bands=None, design=N
                   distance_um=x, depth_um=depth, windows_um=bands)
     if design is not None:
         result.update(design.metadata())
+    result["dose_trace"] = dose
+    if getattr(gt,"gt_id",""):
+        result["gt_id"] = gt.gt_id
+    if peaks:
+        result["peaks"] = np.array(peaks)
     return result, bands

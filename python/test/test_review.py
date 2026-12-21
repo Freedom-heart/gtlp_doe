@@ -15,7 +15,7 @@ from patterns import Pattern
 from restore_gt import LP
 from review import EXAMPLES
 
-RESULT = Path(__file__).with_name("result")
+RESULT = Path(__file__).with_name("result")/"legacy"
 
 
 class ReviewTest(unittest.TestCase):

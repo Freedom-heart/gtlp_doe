@@ -18,6 +18,12 @@ from patterns import Pattern
 from review import EXAMPLES, MEASURED, reviewed_design
 
 
+def approve_example(kind,data):
+    if kind=="GT":
+        return np.ones(len(data["raw_dose"]),bool),("pchip","pchip")
+    return data["valid_mask"],("linear",)
+
+
 class PatternTests(unittest.TestCase):
     def test_original_masks(self):
         for width in (.5,1):
@@ -41,7 +47,7 @@ class PatternTests(unittest.TestCase):
                 root = Path(folder)
                 path = design.generate(root)
                 instrument_pair(root, design)
-                gt, lp = calibrate_pair(Pattern.load(path),root/"gt.csv",root/"lp.csv",root)
+                gt, lp = calibrate_pair(Pattern.load(path),root/"gt.csv",root/"lp.csv",root, choose=approve_example)
                 np.testing.assert_allclose(gt["dep_list"],gt["dose"]/127.5)
                 np.testing.assert_allclose(lp["f0"],1/np.asarray(design.periods_um))
                 self.assertEqual(lp["pattern_id"],gt["pattern_id"])

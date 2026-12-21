@@ -2,6 +2,10 @@
 import numpy as np
 from scipy import fft
 from scipy.io import loadmat
+if __package__:
+    from .fitting import LP_TYPES, mtf_function
+else:
+    from fitting import LP_TYPES, mtf_function
 
 
 GAIN_CAPS = (1.5, 2., 2.5, 3., 3.5, 4.)
@@ -48,6 +52,7 @@ def _band_rmse(image, target, response, band):
 class LPModel:
     def __init__(self, filename):
         data = loadmat(filename, squeeze_me=True, struct_as_record=False)
+        self.gt_id = str(data.get("gt_id",""))
         self.pattern_id = str(data.get("pattern_id", ""))
         if self.pattern_id == "0920-reviewed":
             raise ValueError("旧版 0920 LP 的像素标注有误，请重新加载新版 0.5 μm 的 GT 和 LP 标定表。")
@@ -60,6 +65,12 @@ class LPModel:
                 self.f_max = float(model.f_max)
             except (AttributeError, TypeError, ValueError) as error:
                 raise ValueError("LP 模型需要 fit_type、mtf_coeff 和 f_max，请检查 cal_lp.m 输出。") from error
+            if hasattr(model,"f_min"):
+                lo = float(model.f_min)
+                if not 0 < lo < self.f_max or not np.isfinite(self.f_max) or self.kind not in LP_TYPES:
+                    raise ValueError("LP 模型频率范围或类型无效。")
+                self.fitted = mtf_function(self.kind,self.coeff,lo)
+                return
             sizes = {"exp1": 2, "exp2": 4, "power1": 2, "power2": 3,
                      "poly2": 3, "poly3": 4, "poly5": 6}
             if self.kind not in sizes or self.coeff.size != sizes[self.kind]:
@@ -84,6 +95,8 @@ class LPModel:
             raise ValueError("请选择 cal_lp.m 的 lp_model 或含 f0 和 mod 的标定文件。")
 
     def mtf(self, f):
+        if hasattr(self,"fitted"):
+            return self.fitted(f)
         if self.kind == "samples":
             return np.interp(f, self.freq, self.response)
         c = self.coeff

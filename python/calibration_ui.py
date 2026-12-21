@@ -6,12 +6,12 @@ from tkinter import filedialog, ttk, messagebox
 
 import numpy as np
 from PIL import Image, ImageTk
-from curves import plot, report, LEFT, RIGHT_PAD
-from scipy.io import savemat
+from curves import plot, LEFT, RIGHT_PAD
+from fit_review import review as choose_model
 
 from calibration import (auto_line, calibrate_gt, calibrate_lp, depth_trace,
                          gt_map, lp_trace, profile, read_measurement)
-from calibrate import calibrate_pair
+from calibrate import prepare_pair, confirm_pair, approved, export
 from pattern_ui import Recipe
 from widgets import Page, card, field, file_row, label, number, row as form_row, MUTED, BG, CARD, TEAL, EDGE
 from converter import GTModel
@@ -75,6 +75,16 @@ class Calibration(tk.Toplevel):
             self.count = self.entry(row, "有效块数（不含两端定位块）", str(design.count if design else 35))
             self.width = self.entry(row, "取样窗宽 μm", "5")
             options += [self.dy, self.instrument, self.count, self.width]
+            row = self.row()
+            self.layout = tk.StringVar(value="双定位块")
+            self.direction = tk.StringVar(value="自动")
+            self.average = tk.BooleanVar()
+            for caption,var,items in [("定位",self.layout,("双定位块","仅左端","仅右端","无定位块")),
+                                      ("灰度方向",self.direction,("自动","递增","递减"))]:
+                ttk.Label(row,text=caption).pack(side="left")
+                ttk.Combobox(row,textvariable=var,values=items,state="readonly",width=10).pack(side="left",padx=5)
+            ttk.Checkbutton(row,text="窗口均值（默认中位数）",variable=self.average).pack(side="left")
+            options += [self.layout,self.direction,self.average]
             self.map_view = self.canvas(105)
         else:
             self.reverse = tk.BooleanVar()
@@ -87,6 +97,11 @@ class Calibration(tk.Toplevel):
             options += [self.reverse, self.periods, self.amp]
             ttk.Label(self.box, text="按已选图案的段宽、周期、振幅取样。反向扫描请勾选反向读取。" if design else "未关联图案。第一组对应 1 μm 图，第二组对应 0.5 μm 图。请核对实际图案。").pack(anchor="w")
             ttk.Label(self.box, text=f"GT 文件   {Path(gt_path).name}　　两列文件使用第一列位置，单列高度需填写 Δx。").pack(anchor="w")
+            row = self.row()
+            self.peaks = tk.BooleanVar()
+            ttk.Checkbutton(row,text="首对峰谷（默认正弦拟合）",variable=self.peaks).pack(side="left")
+            self.prom = self.entry(row,"显著性 μm（共用或每段一个）","0.005",22)
+            options += [self.peaks,self.prom]
         self.trace = self.canvas(198)
         row = self.row()
         if self.is_gt:
@@ -98,7 +113,7 @@ class Calibration(tk.Toplevel):
         self.fit = self.canvas(184)
         ttk.Label(self.box, textvariable=self.hint, wraplength=760, foreground="#124d63",
                   justify="left", width=75).pack(fill="x", pady=4)
-        self.save_btn = ttk.Button(self.box, text="确认保存 MAT 和曲线图", command=self.save, state="disabled")
+        self.save_btn = ttk.Button(self.box, text="下一步 · 选择并复核拟合模型", command=self.save, state="disabled")
         self.save_btn.pack(fill="x")
         for variable in options:
             variable.trace_add("write", self.invalidate)
@@ -215,7 +230,9 @@ class Calibration(tk.Toplevel):
             draw(self.trace, self.kind, dict(distance_um=self.x, depth_um=depth), True)
             if self.is_gt:
                 result, windows = calibrate_gt(self.x, depth, int(self.count.get()),
-                                               float(self.width.get()), self.regions, design=self.design)
+                                               float(self.width.get()), self.regions, design=self.design,
+                                               mean=self.average.get(),direction=self.direction.get(),
+                                               layout=self.layout.get())
                 order = "从高到低" if result["descending"] else "从低到高"
                 summary = (f"Δx、Δy 为 {self.spacing[0]:g}、{self.spacing[1]:g} μm。灰度{order}，"
                            f"保留 {len(result['dose'])} 个深度，最大 {result['dep_list'][-1]:.3f} μm。"
@@ -225,7 +242,9 @@ class Calibration(tk.Toplevel):
                 bands = None if self.regions is None else np.reshape(self.regions, (-1, 2))
                 result, windows = calibrate_lp(
                     self.x, depth, self.gt, self.p, float(self.amp.get()), bands, design=self.design,
-                    allow_weak=self.preset["allow_weak"] if self.preset else ())
+                    allow_weak=range(1,len(self.p)+1),
+                    prominence=([float(t) for t in re.split(r"[,，;\s]+",self.prom.get().strip())]
+                                if self.peaks.get() else None))
                 summary = (f"采用 {len(result['f0'])}/{len(windows)} 段，"
                            f"有效频率上限 {max(result['f0']):g} μm⁻¹，最低 R² {min(result['fit_r2']):.3f}。")
                 for i in np.flatnonzero(~result["valid_mask"]):
@@ -259,7 +278,7 @@ class Calibration(tk.Toplevel):
         elif self.target == "refs":
             msg = "在深度图从左到右各点一个未曝光的平坦基底位置。"
         elif self.is_gt:
-            msg = "在深度图从左到右点首尾两个定位块的中心。"
+            msg = "从左到右点两端定位块中心。缺少定位块的一端点最外侧有效块中心。"
         else:
             side = "左" if len(self.points)%2 == 0 else "右"
             msg = f"在深度图从左到右点各波段边界。当前周期 {self.p[len(self.points)//2]:g} μm，点{side}边界。"
@@ -302,9 +321,14 @@ class Calibration(tk.Toplevel):
     def save(self):
         if self.result is None or self.target:
             return
+        try:
+            payload,data = approved(self.kind,self.result,lambda k,d:choose_model(self,k,d))
+        except ValueError as exc:
+            self.hint.set(str(exc))
+            return
         source = Path(self.path.get())
         filename = filedialog.asksaveasfilename(parent=self, initialdir=source.parent,
-            initialfile=source.stem + "_" + self.kind + ".mat", defaultextension=".mat",
+            initialfile=self.kind + ".mat", defaultextension=".mat",
             filetypes=[("MAT", "*.mat")])
         if not filename:
             return
@@ -314,8 +338,11 @@ class Calibration(tk.Toplevel):
             png = Path(filename).with_name(Path(filename).stem+"_review.png")
             if png.exists() and not messagebox.askyesno("确认覆盖", f"覆盖已有曲线图？\n{png}", parent=self):
                 return
-            report(self.kind, self.result).save(png)
-            savemat(filename, self.result, appendmat=False)
+            points = png.with_name(Path(filename).stem+"_points.csv")
+            if points.exists() and not messagebox.askyesno("确认覆盖",f"覆盖已有标定点表？{points}",parent=self):
+                return
+            export(filename,self.kind,payload,data)
+            self.result = data
             self.on_save(filename)
             self.destroy()
         except Exception as exc:
@@ -353,7 +380,7 @@ class CalibrationPage(Page):
         for kind in ("GT", "LP"):
             ttk.Button(line, text=f"手动标定 {kind}", command=lambda k=kind:self.manual(k)).pack(side="left", padx=5)
         ttk.Checkbutton(line, text="手动标定不关联图案", variable=self.legacy).pack(side="right")
-        self.footer("自动标定并查看曲线", "自动保存 MAT 和曲线图。纯高度矩阵请用手动标定。")
+        self.footer("自动取样并复核模型", "确认 GT 和 LP 后才保存。纯高度矩阵请用手动标定。")
 
     def resize_tab(self, *_):
         pane = self.tabs.nametowidget(self.tabs.select())
@@ -419,9 +446,10 @@ class CalibrationPage(Page):
         return window
 
     def finished(self, result):
-        g,p,folder = result
+        prepared,folder = result
+        g,p = confirm_pair(prepared,folder,lambda k,d:choose_model(self,k,d))
         mask = p["valid_mask"]
-        summary = f"GT 最大深度 {g['dep_list'][-1]:.4f} μm，LP 采用 {mask.sum()}/{len(mask)} 段。"
+        summary = f"GT 最大深度 {g['dep_max']:.4f} μm，LP 采用 {mask.sum()}/{len(mask)} 段。"
         self.status.set(summary)
         self.manual_gt = str(Path(folder)/"GT.mat")
         self.show_review({"GT":g,"LP":p}, "已保存至  "+str(folder), summary)
@@ -471,6 +499,6 @@ class CalibrationPage(Page):
         reverse = self.reverse.get()
         dx, dy = number(self.dx, "Δx", True), number(self.dy, "Δy", True)
         def run():
-            g,p = calibrate_pair(design, gt, lp, folder, reverse=reverse, dx=dx, dy=dy)
-            return g,p,folder
+            prepared = prepare_pair(design, gt, lp, folder, reverse=reverse, dx=dx, dy=dy)
+            return prepared,folder
         return run

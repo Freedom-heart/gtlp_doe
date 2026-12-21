@@ -14,6 +14,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from review import EXAMPLES, MEASURED
 from app import App
+from test_patterns import approve_example
 from demo import simulate
 
 
@@ -24,6 +25,9 @@ class DesktopTest(unittest.TestCase):
         except tk.TclError as error:
             self.skipTest(str(error))
         self.addCleanup(root.destroy)
+        patcher = patch("calibration_ui.choose_model",side_effect=lambda parent,k,d:approve_example(k,d))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.root = root
         self.app = App(root)
         self.pattern, self.cal, self.convert = self.app.pages
@@ -87,8 +91,8 @@ class DesktopTest(unittest.TestCase):
                 with closing(Image.open(folder/(kind+"_review.png"))) as chart:
                     self.assertEqual(chart.size,(1800,1080))
                 mat = loadmat(folder/(kind+".mat"),squeeze_me=True)
-                self.assertEqual(mat["depth_um"].shape,mat["distance_um"].shape)
-                self.assertEqual(mat["windows_um"].shape[1],2)
+                self.assertIn(kind.lower()+"_model",mat)
+                self.assertNotIn("depth_um",mat)
             self.click_nav(0)
             self.pattern.output.set(str(folder))
             self.submit(self.pattern)
@@ -130,8 +134,7 @@ class DesktopTest(unittest.TestCase):
                     wizard.save_btn.invoke()
                 self.assertTrue(Path(path).exists())
                 self.assertTrue((folder/(kind+"_review.png")).exists())
-                np.testing.assert_array_equal(loadmat(path,squeeze_me=True)["depth_um"],
-                                              wizard.result["depth_um"])
+                self.assertIn(kind.lower()+"_model",loadmat(path))
                 self.assertEqual(self.cal.tabs.select(),str(self.cal.review))
                 self.assertEqual(len(self.cal.charts),2)
                 self.cal.tabs.select(self.cal.form)

@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 from pathlib import Path
 
 import numpy as np
@@ -6,8 +7,10 @@ from PIL import Image
 from scipy.io import loadmat
 
 if __package__:
+    from .fitting import function, GT_TYPES
     from .lp import LPModel, quantize, scan_summary
 else:
+    from fitting import function, GT_TYPES
     from lp import LPModel, quantize, scan_summary
 
 
@@ -37,6 +40,30 @@ def _polyval(values, coefficients):
 class GTModel:
     def __init__(self, filename):
         data = loadmat(filename, squeeze_me=True, struct_as_record=False)
+        self.gt_id = ""
+        if "gt_model" in data and hasattr(data["gt_model"], "dose_type"):
+            m = data["gt_model"]
+            digest = hashlib.sha256()
+            for k in ("dose","gt"):
+                kind = str(getattr(m,k+"_type"))
+                if kind not in GT_TYPES:
+                    raise ValueError("未知 GT 模型。")
+                coeff = _array(getattr(m,k+"_coeff")).ravel()
+                bounds = _array(getattr(m,k+"_x")).ravel()
+                if bounds.size != 2 or not np.isfinite(bounds).all() or bounds[0]>=bounds[1]:
+                    raise ValueError("无效 GT 拟合范围。")
+                digest.update(kind.encode()+np.r_[bounds,coeff].astype("<f8").tobytes())
+                setattr(self,k+"_fn",function(kind,coeff))
+                setattr(self,k+"_limits",bounds)
+            self.gt_id = digest.hexdigest()
+            self.mode = f"{m.dose_type} / {m.gt_type}"
+            self.inverse_min,self.inverse_max = self.gt_limits
+            self.max_depth_um = float(self.dose_to_depth(255.))
+            if not self.max_depth_um>0 or not np.isfinite(self.max_depth_um):
+                raise ValueError("GT 最大深度无效。")
+            self.pattern_id = str(data.get("pattern_id",""))
+            self.pixel_um = float(data["pixel_um"]) if "pixel_um" in data else None
+            return
         self.pattern_id = str(data.get("pattern_id", ""))
         self.pixel_um = float(data["pixel_um"]) if "pixel_um" in data else None
         if "gt_model" in data:
@@ -85,11 +112,15 @@ class GTModel:
         self.mode = "samples"
 
     def dose_to_depth(self, dose):
+        if hasattr(self,"dose_fn"):
+            return np.maximum(0.,self.dose_fn(np.clip(dose,*self.dose_limits)))
         if self.mode == "polynomial":
             return _polyval(np.clip(dose, *self.dose_limits), self.dose_coefficients)
         return np.interp(dose, self.forward_dose, self.forward_depth)
 
     def depth_to_dose(self, depth_um):
+        if hasattr(self, "gt_fn"):
+            return np.clip(self.gt_fn(np.clip(depth_um,*self.gt_limits)),*self.dose_limits)
         depth_um = np.asarray(depth_um, dtype=np.float64)
         if self.mode == "polynomial":
             values = np.clip(depth_um, self.inverse_min, self.inverse_max)
@@ -98,7 +129,7 @@ class GTModel:
 
     @property
     def depth_limits(self):
-        if self.mode == "polynomial":
+        if hasattr(self,"gt_fn") or self.mode == "polynomial":
             return self.inverse_min, self.inverse_max
         return self.inverse_depth[0], self.inverse_depth[-1]
 
@@ -177,6 +208,8 @@ def convert_array(model, values, input_type, wavelength_nm=650.0, refractive_ind
         report.clear()
         report["depth_clipped"] = int(np.count_nonzero((depth < low) | (depth > high)))
     if lp_model is not None:
+        if lp_model.gt_id and lp_model.gt_id != model.gt_id:
+            raise ValueError("LP 使用的 GT 拟合模型不同，请用当前 GT 重新标定 LP。")
         if model.pattern_id and lp_model.pattern_id and model.pattern_id != lp_model.pattern_id:
             raise ValueError("GT 与 LP 标定图案不一致。")
         for calibration in (model, lp_model):
