@@ -13,12 +13,18 @@ GUIDE = """GTLP Studio 快速体验
 
 02-calibration  测量标定
 用 2 μm 预设或本目录内的 pattern.json，选择 gt.csv 和 lp.csv，步长留空。
-这组为模拟测量，预计 GT 最大深度 2 μm，LP 采用 9 段。保存 GT.mat 和 LP.mat。
+这组为模拟测量，预计 GT 最大深度 2 μm，LP 采用 9 段。点击“自动标定并查看曲线”。
+复核页可点击曲线放大，点击段号查看单段轮廓。自动保存 GT.mat、LP.mat 和两张复核图。
+需要重选位置时点“返回调整取样”，再选手动标定 GT 或 LP。
 
 03-conversion  相位转换
 此例使用另一批 0.5 μm 实测标定，请选择本目录的 GT_0920.mat 和 LP_0920.mat。
 打开 phase.npy 模拟相位，波长 650 nm，折射率 1.62，偏移 0，增益自适应。
 预计生成 256 × 256 的 8 位灰度 BMP，自动上限 3.5 倍，可与 GT_LP.bmp 核对。
+
+0920 实测复核
+test/result 包含 0.5 μm 实测曲线、点表、标定文件和软件截图。
+第 1 段信号弱，红叉表示未采用。前两张复核图可直接用图片查看器打开。
 """
 
 if __name__ == "__main__":
@@ -33,3 +39,6 @@ if __name__ == "__main__":
             out.write(f, "02-calibration/"+f.name)
         for name in ("GT_0920.mat","LP_0920.mat","phase.npy","GT_LP.bmp"):
             out.write(EXAMPLES/"0920/results"/name, "03-conversion/"+name)
+        for item in sorted(Path(__file__).with_name("result").iterdir()):
+            if item.suffix in (".mat",".png",".bmp",".csv"):
+                out.write(item, "test/result/"+item.name)

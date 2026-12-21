@@ -16,12 +16,12 @@ class App:
         theme(root)
         root.title("GTLP Studio  ·  灰度光刻工具")
         root.configure(bg=BG)
-        root.geometry(f"1080x{min(765, root.winfo_screenheight()-80)}")
-        root.minsize(965, 550)
+        root.geometry(f"{min(1190, root.winfo_screenwidth()-30)}x{min(865, root.winfo_screenheight()-70)}")
+        root.minsize(1010, 550)
         with Image.open(Path(__file__).with_name("studio.ico")) as icon:
             self.icon = ImageTk.PhotoImage(icon.resize((48,48), Image.Resampling.LANCZOS))
         root.iconphoto(True, self.icon)
-        side = tk.Frame(root, width=214, bg=NAV)
+        side = tk.Frame(root, width=224, bg=NAV)
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
         brand = tk.Frame(side, bg=NAV)
@@ -32,9 +32,9 @@ class App:
         self.nav = []
         label(side,"工作区",12,"#9bb6cd").pack(anchor="w",padx=25,pady=(0,10))
         for i,(title,subtitle) in enumerate([("标定图案","GTLP  ·  BMP"),("测量标定","CSV  →  MAT"),("相位转换","NPY  →  BMP")]):
-            panel = tk.Canvas(side, bg=NAV, height=72, highlightthickness=0, cursor="hand2", takefocus=True)
+            panel = tk.Canvas(side, bg=NAV, height=76, highlightthickness=0, cursor="hand2", takefocus=True)
             panel.pack(fill="x",padx=12,pady=3)
-            panel.create_rectangle(0,0,4,72,width=0,tags="stripe")
+            panel.create_rectangle(0,0,4,76,width=0,tags="stripe")
             color = "#73d9ce"
             if i == 0:
                 for x in (17,23,29,35):
@@ -50,9 +50,10 @@ class App:
             panel.create_text(54,48,text=subtitle,anchor="w",fill="#b6cedf",font=font(12))
             for event in ("<Button-1>","<Return>","<space>"):
                 panel.bind(event, lambda _, n=i:self.show(n))
-            root.bind(f"<Control-Key-{i+1}>",lambda _,n=i:self.show(n))
+            panel.bind("<Enter>",lambda _,p=panel:p.configure(bg="#285465"))
+            panel.bind("<Leave>",lambda _,p=panel:p.configure(bg="#20445b" if p==self.nav[self.active] else NAV))
             self.nav.append(panel)
-        label(side,"Ctrl + 1 / 2 / 3   切换工具",12,"#abc0d3").pack(side="bottom",pady=24)
+        label(side,"点击上方工具切换页面",12,"#abc0d3").pack(side="bottom",pady=24)
         self.view = tk.Canvas(root, bg=BG, highlightthickness=0)
         self.scroll = ttk.Scrollbar(root, command=self.view.yview)
         self.view.configure(yscrollcommand=self.scroll.set)
@@ -76,6 +77,7 @@ class App:
             self.view.yview_scroll(-1 if event.delta>0 else 1, "units")
 
     def show(self, index):
+        self.active = index
         for i,panel in enumerate(self.nav):
             panel.configure(bg="#20445b" if i==index else NAV)
             panel.itemconfigure("stripe", fill="#43d7bd" if i==index else NAV)

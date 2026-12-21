@@ -1,4 +1,4 @@
-"""Run with python -B -m unittest discover -s python/tests."""
+"""Run with python -B -m unittest discover -s python/test."""
 import sys
 from contextlib import closing
 from pathlib import Path

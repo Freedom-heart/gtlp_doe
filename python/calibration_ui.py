@@ -6,43 +6,29 @@ from tkinter import filedialog, ttk, messagebox
 
 import numpy as np
 from PIL import Image, ImageTk
+from curves import plot, report, LEFT, RIGHT_PAD
 from scipy.io import savemat
 
 from calibration import (auto_line, calibrate_gt, calibrate_lp, depth_trace,
                          gt_map, lp_trace, profile, read_measurement)
 from calibrate import calibrate_pair
 from pattern_ui import Recipe
-from widgets import Page, card, field, file_row, label, number, row as form_row, MUTED
+from widgets import Page, card, field, file_row, label, number, row as form_row, MUTED, BG, CARD, TEAL, EDGE
 from converter import GTModel
 from review import reviewed_windows, reviewed_design
 from patterns import PERIODS_HALF, PERIODS_1
 
 PERIODS = tuple(" ".join(map(str, periods)) for periods in (PERIODS_1, PERIODS_HALF))
 WIDTH = 780
-LEFT = 76
-RIGHT = WIDTH - 35
+RIGHT = WIDTH - RIGHT_PAD
 
 
-def plot(canvas, x, y, label, windows=(), dots=False):
+def draw(canvas, kind, data, profile, band=None):
+    width, height = int(canvas["width"]), int(canvas["height"])
+    image = plot(kind, data, profile, width, height, band=band)
+    canvas.photo = ImageTk.PhotoImage(image.resize((width,height),Image.Resampling.LANCZOS))
     canvas.delete("all")
-    top, bottom = 24, int(canvas["height"]) - 24
-    ymin, ymax = float(min(y)), float(max(y))
-    xx = LEFT + (x-min(x)) * (RIGHT-LEFT) / max(np.ptp(x), 1e-12)
-    yy = bottom - (y-ymin) * (bottom-top) / max(ymax-ymin, 1e-12)
-    for i, (a, b) in enumerate(windows):
-        left, right = np.interp([a, b], x, xx)
-        canvas.create_rectangle(left, top, max(left+2, right), bottom,
-                                fill="#c5e8de" if i % 2 == 0 else "#cde0f6", outline="")
-    canvas.create_text(LEFT, 11, anchor="w", text=label, fill="#224457")
-    for y0, v in [(top, ymax), (bottom, ymin)]:
-        canvas.create_text(LEFT-5, y0, anchor="e", text=f"{v:.3g}")
-    for x0, v in [(LEFT, min(x)), (RIGHT, max(x))]:
-        canvas.create_text(x0, bottom+12, text=f"{v:.5g}")
-    canvas.create_line(LEFT, top, LEFT, bottom, RIGHT, bottom, fill="#91a6ae")
-    canvas.create_line(*np.column_stack([xx, yy]).ravel(), fill="#18568e", width=1.5)
-    if dots:
-        for a, b in zip(xx, yy):
-            canvas.create_oval(a-3, b-3, a+3, b+3, fill="#006b60", outline="")
+    canvas.create_image(0, 0, anchor="nw", image=canvas.photo)
 
 
 class Calibration(tk.Toplevel):
@@ -56,9 +42,18 @@ class Calibration(tk.Toplevel):
         self.title(kind + (" 标定 · 二维高度图" if self.is_gt else " 标定 · 一维高度轮廓"))
         self.transient(parent)
         self.grab_set()
-        self.resizable(False, False)
-        self.box = ttk.Frame(self, padding=12)
-        self.box.pack()
+        self.resizable(False, True)
+        self.viewport = tk.Canvas(self, bg=CARD, highlightthickness=0)
+        scroll = ttk.Scrollbar(self, command=self.viewport.yview)
+        self.viewport.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.viewport.pack(fill="both", expand=True)
+        self.box = ttk.Frame(self.viewport, padding=12)
+        self.viewport.create_window(0, 0, window=self.box, anchor="nw")
+        self.box.bind("<Configure>", self.resize)
+        self.bind("<MouseWheel>",lambda e:self.viewport.yview_scroll(-1 if e.delta>0 else 1,"units"))
+        self.bind("<Button-4>",lambda e:self.viewport.yview_scroll(-1,"units"))
+        self.bind("<Button-5>",lambda e:self.viewport.yview_scroll(1,"units"))
         self.path = tk.StringVar()
         self.hint = tk.StringVar(value="请选择原始高度文件。位置、高度和采样步长均以 μm 为单位。")
         self.target = None
@@ -92,7 +87,7 @@ class Calibration(tk.Toplevel):
             options += [self.reverse, self.periods, self.amp]
             ttk.Label(self.box, text="按已选图案的段宽、周期、振幅取样。反向扫描请勾选反向读取。" if design else "未关联图案。第一组对应 1 μm 图，第二组对应 0.5 μm 图。请核对实际图案。").pack(anchor="w")
             ttk.Label(self.box, text=f"GT 文件   {Path(gt_path).name}　　两列文件使用第一列位置，单列高度需填写 Δx。").pack(anchor="w")
-        self.trace = self.canvas(155)
+        self.trace = self.canvas(198)
         row = self.row()
         if self.is_gt:
             ttk.Button(row, text="重画截面", command=lambda: self.pick("line")).pack(side="left")
@@ -100,13 +95,17 @@ class Calibration(tk.Toplevel):
         ttk.Button(row, text="重选定位块" if self.is_gt else "重选波段",
                    command=lambda: self.pick("regions")).pack(side="left")
         ttk.Button(row, text="恢复自动识别", command=self.analyze).pack(side="left", padx=4)
-        self.fit = self.canvas(137)
+        self.fit = self.canvas(184)
         ttk.Label(self.box, textvariable=self.hint, wraplength=760, foreground="#124d63",
-                  justify="left", width=86).pack(fill="x", pady=4)
-        self.save_btn = ttk.Button(self.box, text="确认结果并保存 MAT", command=self.save, state="disabled")
+                  justify="left", width=75).pack(fill="x", pady=4)
+        self.save_btn = ttk.Button(self.box, text="确认保存 MAT 和曲线图", command=self.save, state="disabled")
         self.save_btn.pack(fill="x")
         for variable in options:
             variable.trace_add("write", self.invalidate)
+
+    def resize(self, event):
+        self.viewport.configure(width=event.width, height=min(event.height,self.winfo_screenheight()-100),
+                                scrollregion=self.viewport.bbox("all"))
 
     def row(self):
         frame = ttk.Frame(self.box)
@@ -213,12 +212,10 @@ class Calibration(tk.Toplevel):
         self.result = None
         try:
             depth = depth_trace(self.x, self.h, self.refs)
-            label = "深度 μm  /  沿截面距离 μm      彩色区域为取样范围"
-            plot(self.trace, self.x, depth, label)
+            draw(self.trace, self.kind, dict(distance_um=self.x, depth_um=depth), True)
             if self.is_gt:
                 result, windows = calibrate_gt(self.x, depth, int(self.count.get()),
                                                float(self.width.get()), self.regions, design=self.design)
-                plot(self.fit, result["dose"], result["dep_list"], "深度 μm  /  曝光灰度", dots=True)
                 order = "从高到低" if result["descending"] else "从低到高"
                 summary = (f"Δx、Δy 为 {self.spacing[0]:g}、{self.spacing[1]:g} μm。灰度{order}，"
                            f"保留 {len(result['dose'])} 个深度，最大 {result['dep_list'][-1]:.3f} μm。"
@@ -229,17 +226,15 @@ class Calibration(tk.Toplevel):
                 result, windows = calibrate_lp(
                     self.x, depth, self.gt, self.p, float(self.amp.get()), bands, design=self.design,
                     allow_weak=self.preset["allow_weak"] if self.preset else ())
-                idx = np.argsort(result["f0"])
-                plot(self.fit, result["f0"][idx], result["mod"][idx]/max(result["mod"]),
-                     "归一化 MTF  /  空间频率 μm⁻¹", dots=True)
                 summary = (f"采用 {len(result['f0'])}/{len(windows)} 段，"
                            f"有效频率上限 {max(result['f0']):g} μm⁻¹，最低 R² {min(result['fit_r2']):.3f}。")
                 for i in np.flatnonzero(~result["valid_mask"]):
                     summary += f"第 {i+1} 段 R² {result['all_fit_r2'][i]:.3f}，不参与补偿。"
-            plot(self.trace, self.x, depth, label, windows)
             self.hint.set(summary)
             if self.refs is not None:
                 result["refs_um"] = self.refs
+            draw(self.trace, self.kind, result, True)
+            draw(self.fit, self.kind, result, False)
             self.result = result
             self.save_btn.configure(state="normal")
         except Exception as exc:
@@ -316,6 +311,10 @@ class Calibration(tk.Toplevel):
         try:
             if Path(filename).resolve() in (source.resolve(), Path(self.gt_path).resolve() if not self.is_gt else None):
                 raise ValueError("请另存新文件，避免覆盖测量数据或 GT 模型。")
+            png = Path(filename).with_name(Path(filename).stem+"_review.png")
+            if png.exists() and not messagebox.askyesno("确认覆盖", f"覆盖已有曲线图？\n{png}", parent=self):
+                return
+            report(self.kind, self.result).save(png)
             savemat(filename, self.result, appendmat=False)
             self.on_save(filename)
             self.destroy()
@@ -326,8 +325,16 @@ class Calibration(tk.Toplevel):
 class CalibrationPage(Page):
     def __init__(self, parent):
         super().__init__(parent, "测量数据标定", "使用同一批次的 GT 二维高度和 LP 一维轮廓。可直接选线宽，也可载入加工时保存的配置。")
-        self.recipe = Recipe(self)
-        box = card(self, "测量文件")
+        self.tabs = ttk.Notebook(self)
+        self.tabs.pack(fill="x")
+        self.form = tk.Frame(self.tabs, bg=BG, pady=8)
+        self.review = tk.Frame(self.tabs, bg=CARD, padx=10, pady=8)
+        self.tabs.add(self.form, text="   测量与手动标定   ")
+        self.tabs.add(self.review, text="   曲线复核   ", state="disabled")
+        self.tabs.bind("<<NotebookTabChanged>>", self.resize_tab)
+        self.after_idle(self.resize_tab)
+        self.recipe = Recipe(self.form)
+        box = card(self.form, "测量文件")
         self.gt, self.lp, self.output = tk.StringVar(), tk.StringVar(), tk.StringVar()
         self.reverse = tk.BooleanVar()
         self.dx, self.dy = tk.StringVar(), tk.StringVar()
@@ -342,14 +349,87 @@ class CalibrationPage(Page):
         ttk.Checkbutton(line, text="LP 从长周期端扫描", variable=self.reverse).pack(side="right")
         file_row(box, "输出文件夹", self.output, "folder")
         line = form_row(box)
-        label(line, "需调整取样位置？", 13, MUTED).pack(side="left")
+        label(line, "手动复核", 13, MUTED).pack(side="left")
         for kind in ("GT", "LP"):
             ttk.Button(line, text=f"手动标定 {kind}", command=lambda k=kind:self.manual(k)).pack(side="left", padx=5)
         ttk.Checkbutton(line, text="手动标定不关联图案", variable=self.legacy).pack(side="right")
-        self.footer("生成 GT.mat 和 LP.mat", "自动标定使用仪器格式。纯高度矩阵请使用手动标定。")
+        self.footer("自动标定并查看曲线", "自动保存 MAT 和曲线图。纯高度矩阵请用手动标定。")
+
+    def resize_tab(self, *_):
+        pane = self.tabs.nametowidget(self.tabs.select())
+        if pane.winfo_reqheight() > 1:
+            self.tabs.configure(height=pane.winfo_reqheight())
+        if pane == self.form:
+            self.actions.pack(fill="x", pady=(6,0))
+        else:
+            self.actions.pack_forget()
+        if self.winfo_ismapped():
+            self.master.yview_moveto(0)
+
+    def show_review(self, models, folder, summary):
+        for child in self.review.winfo_children():
+            child.destroy()
+        self.charts = {}
+        head = form_row(self.review)
+        ttk.Button(head, text="返回调整取样", command=lambda:self.tabs.select(self.form)).pack(side="right")
+        label(head, summary, 14, TEAL, True).pack(side="left")
+        label(self.review, str(folder), 12, MUTED, wraplength=700, justify="left").pack(anchor="w")
+        label(self.review, "绿色为取样窗，橙线为指定基底，浅红色为排除段。点击曲线放大，点击段号查看局部。", 13, MUTED).pack(anchor="w", pady=5)
+        grid = form_row(self.review,0)
+        for j in range(2):
+            grid.columnconfigure(j, weight=1, uniform="graphs")
+        for i,(kind,model) in enumerate(models.items()):
+            for j,profile in enumerate((True,False)):
+                chart = tk.Canvas(grid, width=340, height=196, bg=CARD, cursor="hand2",
+                                  highlightbackground=EDGE, highlightthickness=1)
+                chart.grid(row=i,column=j,sticky="ew",padx=3,pady=3)
+                self.charts[kind,profile] = chart
+                def refresh(e,k=kind,m=model,p=profile):
+                    w = e.width-2
+                    if w>300 and (not hasattr(e.widget,"photo") or int(e.widget["width"])!=w):
+                        e.widget.configure(width=w)
+                        draw(e.widget,k,m,p)
+                chart.bind("<Configure>",refresh)
+                chart.bind("<Button-1>",lambda e,k=kind,m=model,p=profile:self.enlarge(k,m,p))
+        if "LP" in models:
+            lp = models["LP"]
+            bands = form_row(self.review,0)
+            for i,(t,r,used) in enumerate(zip(lp["all_periods_um"], lp["all_fit_r2"], lp["valid_mask"])):
+                btn = tk.Button(bands, text=f"{i+1}  ·  {t:g} μm   R² {r:.4f}   {'采用' if used else '排除'}",
+                                fg=TEAL if used else "#b53e20", bg="#eaf7f5" if used else "#fff0e8",
+                                cursor="hand2", relief="flat", bd=0, pady=4,
+                                command=lambda b=i:self.enlarge("LP",lp,True,b))
+                bands.columnconfigure(i%3,weight=1,uniform="bands")
+                btn.grid(row=i//3,column=i%3,padx=3,pady=2,sticky="ew")
+        self.tabs.tab(self.review, state="normal")
+        self.tabs.select(self.review)
+        self.review.update_idletasks()
+        self.resize_tab()
+
+    def enlarge(self, kind, model, profile, band=None):
+        window = tk.Toplevel(self)
+        window.title(kind + (" · 去倾斜深度" if profile else " · 实测标定曲线"))
+        window.transient(self.winfo_toplevel())
+        canvas = tk.Canvas(window, width=min(1120, self.winfo_screenwidth()-80),height=460,
+                           bg=CARD, highlightthickness=0)
+        canvas.pack()
+        draw(canvas, kind, model, profile, band)
+        window.resizable(False,False)
+        window.bind("<Escape>",lambda e:window.destroy())
+        return window
+
+    def finished(self, result):
+        g,p,folder = result
+        mask = p["valid_mask"]
+        summary = f"GT 最大深度 {g['dep_list'][-1]:.4f} μm，LP 采用 {mask.sum()}/{len(mask)} 段。"
+        self.status.set(summary)
+        self.manual_gt = str(Path(folder)/"GT.mat")
+        self.show_review({"GT":g,"LP":p}, "已保存至  "+str(folder), summary)
 
     def manual(self, kind):
         try:
+            if self.busy:
+                raise ValueError("自动标定正在运行，请完成后再调整取样。")
             plan = None if self.legacy.get() else self.recipe.design()
             gt = ""
             if kind == "LP":
@@ -365,7 +445,8 @@ class CalibrationPage(Page):
             def saved(path):
                 if kind == "GT":
                     self.manual_gt = path
-                self.status.set(f"已保存 {kind} 标定表  {Path(path).name}")
+                self.status.set(f"已保存 {kind} 标定表及曲线图")
+                self.show_review({kind:wizard.result}, path, self.status.get())
             wizard = Calibration(self, kind, gt, saved, plan)
             if kind == "GT":
                 wizard.dx.set(self.dx.get())
@@ -391,9 +472,5 @@ class CalibrationPage(Page):
         dx, dy = number(self.dx, "Δx", True), number(self.dy, "Δy", True)
         def run():
             g,p = calibrate_pair(design, gt, lp, folder, reverse=reverse, dx=dx, dy=dy)
-            mask = p["valid_mask"]
-            summary = f"GT 最大深度 {g['dep_list'][-1]:.4f} μm，LP 采用 {mask.sum()}/{len(mask)} 段。"
-            fits = "\n".join(f"{t:g} μm     R² {r:.4f}     {'采用' if valid else '弱信号，未采用'}"
-                             for t,r,valid in zip(p["all_periods_um"], p["all_fit_r2"], mask))
-            return "已保存 GT.mat 和 LP.mat", summary, f"{fits}\n\n{folder}"
+            return g,p,folder
         return run

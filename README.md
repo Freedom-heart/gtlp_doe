@@ -9,18 +9,18 @@
 | 工具 | 输入 | 保存内容 |
 | --- | --- | --- |
 | 标定图案 | 最小线宽、自定义像素与周期，或已有配置 | 8 位联合图案 `GTLP.bmp`、`pattern.json`、GT 和 LP 位置表 |
-| 测量标定 | 同批次的二维 GT 高度 CSV、一维 LP 轮廓 CSV 和图案参数 | `GT.mat`、`LP.mat`，窗口显示深度范围和各段拟合情况 |
+| 测量标定 | 同批次的二维 GT 高度 CSV、一维 LP 轮廓 CSV 和图案参数 | `GT.mat`、`LP.mat`，两张复核图，界面展示去倾斜轮廓和实测标定曲线 |
 | 相位转换 | `GT.mat`、可选 `LP.mat` 和二维相位 `.npy` | 8 位曝光 BMP，可选预测高度和深度 NPY |
 
 ![标定图案页面](examples/screenshots/pattern.png)
 
-[查看测量标定界面](examples/screenshots/calibration.png) · [查看相位转换界面](examples/screenshots/conversion.png)
+[测量标定](examples/screenshots/calibration.png) · [0920 曲线复核](python/test/result/review.png) · [查看相位转换界面](examples/screenshots/conversion.png)
 
 | 目录 | 内容 |
 | --- | --- |
 | [original](original) | 两套原版代码，包含 [MATLAB 标定程序](original/matlab_gtlp) 和[原版 Python 转换器](original/dlwl_gt_converter) |
 | [windows](windows) | x64 桌面软件、校验值和第三方许可 |
-| [python](python) | 整合版源码、启动和打包脚本。案例脚本和测试集中在 [python/tests](python/tests) |
+| [python](python) | 整合版源码、启动和打包脚本。案例脚本和测试集中在 [python/test](python/test) |
 | [examples](examples) | [三档图案和参数表](examples/patterns)、[0920 实测 CSV 与标定结果](examples/0920)、[全模拟示例](examples/simulated) |
 
 **0920 对应 [0.5 μm 图案](examples/patterns/0.5um)。** 原版 MATLAB 的 `cal_lp.m` 默认使用 1 μm 图案的周期表，直接用于这组数据会把前四段的频率标错。整合版按 0.5 μm 配置拟合全部九段。首段设计周期 1 μm，信号过弱，补偿使用第 2～9 段。[查看九段拟合结果](examples/0920/README.md)
@@ -53,6 +53,21 @@ GT 在左，LP 在右。GT 含 35 个从高到低的灰度块，首尾各有一�
 - **再标定 LP。** 用相同配置的段宽和间隔定位各段，按 GT 把深度反查成等效灰度。在指定周期上拟合正弦、余弦及线性背景，得到各段调制度和归一化响应 MTF。核对段号、周期和 R²。异常时重选基底或波段，避免将后续频率顺次前移。
 - 新标定表保存配置标识和曝光像素。程序检查 GT 和 LP 的配置是否匹配。相同图案可以用于不同工艺，仍须核对批次。历史 MAT 可直接加载，缺少曝光像素时需手填。
 
+#### 如何判断取样和标定是否可靠
+
+自动标定完成后，软件保存两份 MAT 和两张 PNG，并显示「曲线复核」。点击图形可放大，按 Esc 关闭。点击 LP 段号可单独查看该段去倾斜后的实测轮廓。切换到其他工具后，返回「测量标定」仍能查看本次结果。
+
+![0920 实测标定的四张复核图](python/test/result/review.png)
+
+| 图形 | 核对方法 |
+| --- | --- |
+| GT 去倾斜深度 | 未曝光基底应接近零，绿色取样窗应位于灰度块内。橙线标记指定基底，凹陷按正深度显示。 |
+| GT 实测深度 | 绿色点为实测灰度与相对深度，蓝线为单调校正后的标定表。留意偏离蓝线的点和连续平台。 |
+| LP 去倾斜深度 | 检查每段窗口有无跨越间隔，条纹是否可辨。浅红底表示排除段。 |
+| LP 实测 MTF | 按有效段最大调制度归一化，横坐标为 1 / 周期。绿色圆点参与补偿，红叉仅作复核。 |
+
+若有异常，点「返回调整取样」。[手动 GT](python/test/result/manual_GT.png) 可重画截面、重选两处基底与首尾定位块。[手动 LP](python/test/result/manual_LP.png) 可重选基底和每段左右边界。每次选完自动重算，再点「确认保存 MAT 和曲线图」。自动和手动都保留完整去倾斜曲线，详见[字段与 0920 实测结果](python/test/result/README.md)。
+
 ### ④ 补偿目标并预测加工高度
 
 相位输入按 `高度 = 相位 × 波长 / [2π × (折射率 − 1)]` 换算，计算时波长先转为 μm。高度输入按 `深度 = GT 最大深度 − (高度 + 偏移)` 换算。深度输入直接用于 GT 反查。
@@ -71,17 +86,17 @@ GT 反查得到目标灰度后，LP 按二维空间频率施加有上限的逆 M
 
 ### Windows 免安装版
 
-将上方 EXE 放在本地可写目录，直接双击。首次启动需要解包运行库，请稍等。文件未做数字签名，可从 [windows](windows) 核对 SHA-256。用左侧导航或 Ctrl + 1 / 2 / 3 切换工具，各页独立选择输入文件，防止混用不同批次。长任务可在后台运行，完成时会弹窗。
+将上方 EXE 放在本地可写目录，直接双击。首次启动需要解包运行库，请稍等。文件未做数字签名，可从 [windows](windows) 核对 SHA-256。点击左侧栏切换工具，各页独立选择输入文件，防止混用不同批次。长任务可在后台运行，完成时会弹窗。
 
 1. **标定图案**　选 0.5、1 或 2 μm，也可修改曝光像素和最短周期。载入配置后要改参数，先点线宽重新设置。核对预览下的实际像素尺寸，选择一个新文件夹，点「生成并保存图案」。预览对两个区域分开缩放，加工请使用保存的 BMP。
-2. **测量标定**　选实际线宽或载入加工用的 `pattern.json`。选择两份 CSV 和新文件夹，点「生成 GT.mat 和 LP.mat」。GT 自动模式按仪器格式去首列后转置，步长默认从表头读取，也可填 Δx 和 Δy。LP 默认使用位置、高度两列。反向扫描时勾选「LP 从长周期端扫描」。检查每段 R² 及采用状态。
+2. **测量标定**　选实际线宽或载入加工用的 `pattern.json`。选择两份 CSV 和新文件夹，点「自动标定并查看曲线」。GT 自动模式按仪器格式去首列后转置，步长默认从表头读取，也可填 Δx 和 Δy。LP 默认使用位置、高度两列。反向扫描时勾选「LP 从长周期端扫描」。检查每段 R² 及采用状态。
 3. **相位转换**　先选 GT，再选配套 LP，最后选相位 NPY。默认相位单位为弧度，输出到相位旁的 `文件名_dose.bmp`，可另选位置。核对波长、折射率、偏移和曝光像素，点「生成 BMP」。检查增益、深度越界和灰度截断提示。也可读取 NPZ、MAT、灰度图片、高度或深度，注意切换输入类型。灰度相位 0～255 对应 0～2π。
 
-遇到纯高度矩阵、单列 LP 或需要修正取样位置时，使用「手动标定 GT」或「手动标定 LP」。纯矩阵取消「仪器格式」，单列 LP 需在手动窗口填写测量 Δx。旧数据缺少图案配置时，可勾选「手动标定不关联图案」。保存 GT 后，手动 LP 窗口会要求选择同批 GT。
+遇到纯高度矩阵、单列 LP 或需要修正取样位置时，使用「手动标定 GT」或「手动标定 LP」。纯矩阵取消「仪器格式」，单列 LP 需在手动窗口填写测量 Δx。旧数据缺少图案配置时，可勾选「手动标定不关联图案」。保存 GT 后，手动 LP 窗口会要求选择同批 GT。若重新标定了 GT，需用更新后的 GT 重算 LP。
 
 ### 用快速体验包试运行
 
-解压 `quick-start.zip`。三个文件夹可单独使用，保存时请新建目录，避免覆盖参考结果。
+解压 `quick-start.zip`。`test/result` 内可直接翻阅 0920 实测复核图和点表。三个练习文件夹可单独使用，保存时请新建目录，避免覆盖参考结果。
 
 - `01-pattern` 含 0.5 μm 和 1 μm 两张原图及配套配置。
 - `02-calibration` 含 2 μm 图案的模拟测量。选 2 μm 和其中两份 CSV，步长留空，预期得到 9 个有效 LP 段。
@@ -113,7 +128,7 @@ python python/app.py
 
 ```bash
 python python/patterns.py outputs/job/patterns --line-um 2
-python python/tests/demo.py outputs/job/data --config outputs/job/patterns/pattern.json
+python python/test/demo.py outputs/job/data --config outputs/job/patterns/pattern.json
 python python/calibrate.py outputs/job/patterns/pattern.json outputs/job/data/gt.csv outputs/job/data/lp.csv outputs/job/models
 python python/converter.py --gt outputs/job/models/GT.mat --lp outputs/job/models/LP.mat --input examples/simulated/phase.npy --type phase --output outputs/job/dose.bmp --predict
 ```
@@ -122,9 +137,10 @@ python python/converter.py --gt outputs/job/models/GT.mat --lp outputs/job/model
 
 ```bash
 python python/patterns.py outputs/custom --shortest-um 1.5 --pixel-um 0.25
-python python/tests/audit_0920.py
-python python/tests/run_examples.py --raw
-python -B -m unittest discover -s python/tests -v
+python python/test/reproduce_0920.py
+python python/test/audit_0920.py
+python python/test/run_examples.py --raw
+python -B -m unittest discover -s python/test -v
 ```
 
 </details>
@@ -132,8 +148,8 @@ python -B -m unittest discover -s python/tests -v
 ## 4. 示例结果
 
 - **新建实验练习**　[2 μm 示例](examples/patterns/2um) 含联合 BMP、模拟 CSV、九段标定表、曝光 BMP 和预测高度。模拟数据来自生成图案的灰度采样，未做实体加工。
-- **0920 实测复核**　双击 `python/tests/rebuild_0920.bat`，自动还原 GT 分卷，校验两份 CSV，重算标定并核对参考输出。建议预留 2 GB 磁盘空间。界面中选择 0.5 μm 档或载入[配套配置](examples/patterns/0.5um/pattern.json)。原始 CSV 校验通过后自动载入取样坐标。已有旧版文件时请同时替换 GT 和 LP 两份 MAT。详见[九段核对表](examples/0920/README.md)。
-- **快速演示**　双击 `python/tests/demo.bat` 即可运行全模拟和 0920 两组示例，输出到 `outputs/`。重复运行会更新这个目录中的示例结果。
+- **0920 实测复核**　双击 `python/test/rebuild_0920.bat`，自动还原 GT 分卷，校验两份 CSV，重算标定并核对参考输出。建议预留 2 GB 磁盘空间。界面中选择 0.5 μm 档或载入[配套配置](examples/patterns/0.5um/pattern.json)。原始 CSV 校验通过后自动载入取样坐标。已有旧版文件时请同时替换 GT 和 LP 两份 MAT。详见[九段核对表](examples/0920/README.md)。
+- **快速演示**　双击 `python/test/demo.bat` 即可运行全模拟和 0920 两组示例，输出到 `outputs/`。重复运行会更新这个目录中的示例结果。
 
 | 示例 | 曝光像素 | GT 最大深度 | LP 采用段数 | 自动上限 | 模拟剂量 RMSE，灰度级 |
 | --- | ---: | ---: | ---: | ---: | ---: |

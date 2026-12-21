@@ -11,7 +11,7 @@ FONT = "Microsoft YaHei UI" if sys.platform == "win32" else "Noto Sans CJK SC"
 
 
 def font(size=14, weight="normal"):
-    return FONT, -size, weight
+    return FONT, -(size+2), weight
 
 
 def theme(root):
@@ -19,6 +19,10 @@ def theme(root):
     style = ttk.Style(root)
     style.theme_use("clam")
     style.configure(".", font=font(), background=CARD, foreground=INK)
+    style.configure("TNotebook", background=BG, borderwidth=0, tabmargins=0)
+    style.configure("TNotebook.Tab", padding=(8,5), font=font(14, "bold"), borderwidth=0)
+    style.map("TNotebook.Tab", background=[("selected", TEAL), ("!selected", "#e1ebf2")],
+              foreground=[("selected", CARD),("disabled", MUTED),("!selected", INK)])
     for name in ("TEntry", "TCombobox"):
         style.configure(name, padding=6, fieldbackground=CARD, bordercolor=EDGE,
                         lightcolor=CARD, darkcolor=CARD, arrowcolor=MUTED)
@@ -99,7 +103,7 @@ class Page(tk.Frame):
     def __init__(self, parent, title, subtitle):
         super().__init__(parent, bg=BG, padx=28, pady=22)
         label(self, title, 25, bold=True).pack(anchor="w")
-        label(self, subtitle, 14, MUTED).pack(anchor="w", pady=(3,18))
+        label(self, subtitle, 14, MUTED, wraplength=735, justify="left").pack(anchor="w", pady=(3,18))
         self.busy = False
 
     def footer(self, action, hint):
@@ -144,9 +148,13 @@ class Page(tk.Frame):
             self.bar.stop()
             self.bar.pack_forget()
             try:
-                title, summary, details = task.result()
-                self.status.set(summary)
-                messagebox.showinfo(title, summary + "\n\n" + details, parent=self)
+                self.finished(task.result())
             except Exception as exc:
                 self.error(exc)
         self.after(75, poll)
+
+
+    def finished(self, result):
+        title, summary, details = result
+        self.status.set(summary)
+        messagebox.showinfo(title, summary + "\n\n" + details, parent=self)

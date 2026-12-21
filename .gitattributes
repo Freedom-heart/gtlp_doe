@@ -8,3 +8,4 @@ examples/** -text
 *.bat -text whitespace=cr-at-eol
 SHA256SUMS text eol=lf
 examples/**/*.csv whitespace=cr-at-eol
+python/test/result/*.csv -text whitespace=cr-at-eol

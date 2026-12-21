@@ -197,7 +197,8 @@ def calibrate_gt(x, depth, count=35, width=5., markers=None, design=None):
     dose = (levels[first] + levels[first + size - 1]) / 2
     dose[0], dose[-1] = 0., 255.
     result = dict(dose=dose, dep_list=unique, raw_dose=levels, raw_depth=measured,
-                  centers_um=centers, descending=int(reversed_scan))
+                  centers_um=centers, descending=int(reversed_scan),
+                  distance_um=x, depth_um=depth, windows_um=windows)
     if design is not None:
         result.update(design.metadata())
     return result, windows
@@ -295,7 +296,8 @@ def calibrate_lp(x, depth, gt, periods=None, amplitude=.25, bands=None, design=N
                   mod=amplitudes[valid]/(255.*amplitude), fit_r2=scores[valid],
                   bands_um=bands[valid], amp0=amplitude, band_index=np.flatnonzero(valid)+1,
                   all_periods_um=periods, all_bands_um=bands, all_fit_r2=scores,
-                  all_mod=amplitudes/(255.*amplitude), valid_mask=valid)
+                  all_mod=amplitudes/(255.*amplitude), valid_mask=valid,
+                  distance_um=x, depth_um=depth, windows_um=bands)
     if design is not None:
         result.update(design.metadata())
     return result, bands

@@ -7,6 +7,7 @@ import numpy as np
 from scipy.io import savemat
 from calibration import (read_measurement, gt_map, auto_line, profile, depth_trace,
                          lp_trace, calibrate_gt, calibrate_lp)
+from curves import report
 from converter import GTModel
 from patterns import Pattern
 from review import reviewed_windows, reviewed_design
@@ -15,7 +16,7 @@ from review import reviewed_windows, reviewed_design
 def calibrate_pair(design, gt_csv, lp_csv, output, *, reverse=False, dx=None, dy=None):
     output = Path(output)
     gt_path, lp_path = output/"GT.mat", output/"LP.mat"
-    if gt_path.exists() or lp_path.exists():
+    if any((output/name).exists() for name in ("GT.mat", "LP.mat", "GT_review.png", "LP_review.png")):
         raise FileExistsError("目录里已有标定表，请选择一个新目录。")
     g = reviewed_windows(gt_csv, "GT")
     p = reviewed_windows(lp_csv, "LP")
@@ -26,9 +27,11 @@ def calibrate_pair(design, gt_csv, lp_csv, output, *, reverse=False, dx=None, dy
     if g and (reverse or dx is not None or dy is not None):
         raise ValueError("0920 已有复核坐标，请取消反向读取并留空 Δx 和 Δy。")
     gt, lp = fit_pair(design, gt_csv, lp_csv, g or {}, p or {}, reverse, dx, dy)
+    images = [report(kind, model) for kind, model in (("GT", gt), ("LP", lp))]
     output.mkdir(parents=True, exist_ok=True)
-    savemat(gt_path, gt)
-    savemat(lp_path, lp)
+    for image,path,model in zip(images, (gt_path, lp_path), (gt, lp)):
+        image.save(path.with_name(path.stem+"_review.png"))
+        savemat(path, model)
     return gt, lp
 
 

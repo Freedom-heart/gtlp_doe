@@ -5,6 +5,7 @@ from pathlib import Path
 import time
 import tempfile
 from PIL import Image
+from scipy.io import loadmat
 import numpy as np
 import tkinter as tk
 import unittest
@@ -28,6 +29,12 @@ class DesktopTest(unittest.TestCase):
         self.pattern, self.cal, self.convert = self.app.pages
         root.update()
 
+    def click_nav(self, index):
+        self.app.nav[index].event_generate("<Button-1>", x=100, y=45)
+        self.root.update()
+        self.assertEqual(self.app.active, index)
+        self.assertTrue(self.app.pages[index].winfo_ismapped())
+
     def submit(self, page):
         page.button.invoke()
         deadline = time.monotonic()+45
@@ -41,7 +48,7 @@ class DesktopTest(unittest.TestCase):
     def test_independent_pages(self, error, info):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)/"中文 空格"
-            self.app.show(2)
+            self.click_nav(2)
             ref = MEASURED/"results"
             page = self.convert
             page.model(page.gt, str(ref/"GT_0920.mat"))
@@ -53,7 +60,9 @@ class DesktopTest(unittest.TestCase):
             self.assertEqual(page.pixel.get(), "0.5")
             with closing(Image.open(page.output.get())) as actual, Image.open(ref/"GT_LP.bmp") as expected:
                 np.testing.assert_array_equal(np.asarray(actual),np.asarray(expected))
-            self.app.show(1)
+            self.click_nav(1)
+            self.assertTrue(self.cal.button.winfo_ismapped())
+            self.assertGreater(self.cal.form.winfo_height(),400)
             data = EXAMPLES/"patterns/2um/measurements"
             self.cal.recipe.preset(2)
             self.cal.gt.set(str(data/"gt.csv"))
@@ -63,14 +72,31 @@ class DesktopTest(unittest.TestCase):
             error.assert_not_called()
             self.assertIn("9/9",self.cal.status.get())
             self.assertTrue(all((folder/file).is_file() for file in ("GT.mat", "LP.mat")))
-            self.app.show(0)
+            self.root.update()
+            self.assertEqual(self.cal.tabs.select(), str(self.cal.review))
+            self.assertEqual(len(self.cal.charts),4)
+            for key,chart in self.cal.charts.items():
+                self.assertTrue(chart.winfo_ismapped())
+                self.assertTrue(hasattr(chart,"photo"),key)
+                chart.event_generate("<Button-1>",x=85,y=80)
+                self.root.update()
+                win = next(w for w in self.cal.winfo_children() if isinstance(w,tk.Toplevel))
+                self.assertTrue(win.winfo_ismapped())
+                win.destroy()
+            for kind in ("GT","LP"):
+                with closing(Image.open(folder/(kind+"_review.png"))) as chart:
+                    self.assertEqual(chart.size,(1800,1080))
+                mat = loadmat(folder/(kind+".mat"),squeeze_me=True)
+                self.assertEqual(mat["depth_um"].shape,mat["distance_um"].shape)
+                self.assertEqual(mat["windows_um"].shape[1],2)
+            self.click_nav(0)
             self.pattern.output.set(str(folder))
             self.submit(self.pattern)
             error.assert_not_called()
             self.assertTrue((folder/"GTLP.bmp").exists())
             self.assertEqual(self.cal.recipe.design().pixel_um,2)
             self.assertEqual(page.gt.get(),str(ref/"GT_0920.mat"))
-            self.assertEqual(info.call_count,3)
+            self.assertEqual(info.call_count,2)  # Calibration opens the charts directly.
             self.submit(self.pattern)
             self.assertIn("已有", error.call_args.args[1])
 
@@ -103,7 +129,14 @@ class DesktopTest(unittest.TestCase):
                 with patch("tkinter.filedialog.asksaveasfilename", return_value=path):
                     wizard.save_btn.invoke()
                 self.assertTrue(Path(path).exists())
-            self.app.show(2)
+                self.assertTrue((folder/(kind+"_review.png")).exists())
+                np.testing.assert_array_equal(loadmat(path,squeeze_me=True)["depth_um"],
+                                              wizard.result["depth_um"])
+                self.assertEqual(self.cal.tabs.select(),str(self.cal.review))
+                self.assertEqual(len(self.cal.charts),2)
+                self.cal.tabs.select(self.cal.form)
+                root.update()
+            self.click_nav(2)
             app.model(app.gt, str(folder/"GT.mat"))
             app.model(app.lp, str(folder/"LP.mat"))
             app.input(str(folder/"phase.npy"))
