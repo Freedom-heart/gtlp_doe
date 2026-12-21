@@ -78,7 +78,7 @@ class DesktopTest(unittest.TestCase):
             self.assertTrue(all((folder/file).is_file() for file in ("GT.mat", "LP.mat")))
             self.root.update()
             self.assertEqual(self.cal.tabs.select(), str(self.cal.review))
-            self.assertEqual(len(self.cal.charts),4)
+            self.assertEqual(len(self.cal.charts),2)
             for key,chart in self.cal.charts.items():
                 self.assertTrue(chart.winfo_ismapped())
                 self.assertTrue(hasattr(chart,"photo"),key)
@@ -89,7 +89,7 @@ class DesktopTest(unittest.TestCase):
                 win.destroy()
             for kind in ("GT","LP"):
                 with closing(Image.open(folder/(kind+"_review.png"))) as chart:
-                    self.assertEqual(chart.size,(1800,1080))
+                    self.assertEqual(chart.size,(1800,720))
                 mat = loadmat(folder/(kind+".mat"),squeeze_me=True)
                 self.assertIn(kind.lower()+"_model",mat)
                 self.assertNotIn("depth_um",mat)
@@ -136,7 +136,7 @@ class DesktopTest(unittest.TestCase):
                 self.assertTrue((folder/(kind+"_review.png")).exists())
                 self.assertIn(kind.lower()+"_model",loadmat(path))
                 self.assertEqual(self.cal.tabs.select(),str(self.cal.review))
-                self.assertEqual(len(self.cal.charts),2)
+                self.assertEqual(len(self.cal.charts),1)
                 self.cal.tabs.select(self.cal.form)
                 root.update()
             self.click_nav(2)

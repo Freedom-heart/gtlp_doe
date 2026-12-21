@@ -7,10 +7,10 @@ from PIL import Image
 from scipy.io import loadmat
 
 if __package__:
-    from .fitting import function, GT_TYPES
+    from .fitting import function, GT_TYPES, invert_forward
     from .lp import LPModel, quantize, scan_summary
 else:
-    from fitting import function, GT_TYPES
+    from fitting import function, GT_TYPES, invert_forward
     from lp import LPModel, quantize, scan_summary
 
 
@@ -46,14 +46,20 @@ class GTModel:
             digest = hashlib.sha256()
             for k in ("dose","gt"):
                 kind = str(getattr(m,k+"_type"))
-                if kind not in GT_TYPES:
+                linked = k=="gt" and kind=="inverse"
+                if not linked and kind not in GT_TYPES:
                     raise ValueError("未知 GT 模型。")
-                coeff = _array(getattr(m,k+"_coeff")).ravel()
+                coeff = np.array([]) if linked else _array(getattr(m,k+"_coeff")).ravel()
                 bounds = _array(getattr(m,k+"_x")).ravel()
                 if bounds.size != 2 or not np.isfinite(bounds).all() or bounds[0]>=bounds[1]:
                     raise ValueError("无效 GT 拟合范围。")
                 digest.update(kind.encode()+np.r_[bounds,coeff].astype("<f8").tobytes())
-                setattr(self,k+"_fn",function(kind,coeff))
+                if linked:
+                    nodes = _array(m.dose_coeff).ravel() if m.dose_type=="linear" else None
+                    fn = invert_forward(self.dose_fn,self.dose_limits,nodes)
+                else:
+                    fn = function(kind,coeff)
+                setattr(self,k+"_fn",fn)
                 setattr(self,k+"_limits",bounds)
             self.gt_id = digest.hexdigest()
             self.mode = f"{m.dose_type} / {m.gt_type}"

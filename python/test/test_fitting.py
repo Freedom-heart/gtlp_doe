@@ -127,6 +127,9 @@ class ModelTests(unittest.TestCase):
         self.addCleanup(root.destroy)
         for k in ("GT","LP"):
             win=FitReview(root,k,samples(k))
+            self.assertEqual(win.models,("pchip","inverse") if k=="GT" else ("lorentz2",))
+            self.assertEqual(len(win.scores.get_children()),len(GT_TYPES if k=="GT" else LP_TYPES))
+            self.assertIn(win.models[0],win.detail.get("1.0","end"))
             root.update()
             self.assertTrue(win.submit.instate(["disabled"]))
             win.accept()
@@ -144,3 +147,36 @@ class ModelTests(unittest.TestCase):
             win.submit.invoke()
             self.assertFalse(win.selection[0][4])
             self.assertEqual(win.selection[1][0],"linear")
+
+    def test_shared_inverse_is_not_a_second_fit(self):
+        raw = samples("GT")
+        mask = np.ones(len(raw["raw_dose"]),bool)
+        for name in ["linear","pchip","bernstein5"]:
+            fields,curves,_,errors,_ = fit("GT",raw,mask,(name,"inverse"))
+            self.assertFalse(errors)
+            self.assertNotIn("gt_coeff",fields["gt_model"])
+            g = in_memory_gt(fields)
+            depths = np.linspace(*g.depth_limits,10001)
+            np.testing.assert_allclose(g.depth_to_dose(depths),curves[1].fn(depths))
+            np.testing.assert_allclose(g.dose_to_depth(g.depth_to_dose(depths)),depths,atol=1e-7)
+        with self.assertRaisesRegex(ValueError,"回折"):
+            fit("GT",raw,mask,("poly5","inverse"))
+
+    def test_model_ranking_on_real_points(self):
+        from model_selection import compare,description
+        raw = samples("GT")
+        mask = np.ones(len(raw["raw_dose"]),bool)
+        rows,best,n = compare("GT",raw,mask)
+        self.assertEqual((n,rows[0].name,best.name),(33,"linear","pchip"))
+        self.assertLess(best.validation,rows[0].validation*1.05)
+        self.assertTrue(np.isnan(next(r for r in rows if r.name=="poly5").validation))
+        p = measured(GTModel(RESULT/"GT.mat"))
+        rows,best,n = compare("LP",p,p["valid_mask"])
+        self.assertEqual((n,best.name),(6,"lorentz2"))
+        self.assertAlmostEqual(best.validation,.01490646,places=5)
+        self.assertGreater(next(r for r in rows if r.name=="pchip").validation,best.validation)
+        curve = fit("LP",p,p["valid_mask"],(best.name,))[1][0]
+        self.assertIn("a = 34.82",description(curve))
+        self.assertIn("b = 0.94",description(curve))
+        mask[2:] = False
+        self.assertIsNone(compare("GT",raw,mask)[1])

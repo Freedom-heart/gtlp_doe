@@ -109,11 +109,33 @@ def gt_nodes(x,y):
     return dose,depth
 
 
+def invert_forward(fn, bounds, linear_nodes=None):
+    """Invert the accepted curve, including every knot, at <0.004 gray spacing."""
+    if linear_nodes is not None:
+        x,y = np.split(linear_nodes,2)
+        if np.any(np.diff(y)<=0):
+            raise ValueError("正向线性节点须严格递增。")
+        return lambda depth: np.interp(depth,y,x)
+    x = np.linspace(*bounds,65537)
+    if isinstance(fn,PchipInterpolator):
+        x = np.union1d(x,fn.x)
+    y = fn(x)
+    if not np.isfinite(y).all() or np.any(np.diff(y)<0) or y[-1]<=max(y[0],0):
+        raise ValueError("正向模型回折或深度无效，无法同曲线反求。")
+    return lambda depth: np.interp(depth,y,x)
+
+
 def gt_curves(data,mask,forward,inverse):
     raw_x,raw_y = data['raw_dose'][mask],data['raw_depth'][mask]
     x,y = gt_nodes(raw_x,raw_y)
     curves = []
     for kind,u,v,rx,ry in [(forward,x,y,raw_x,raw_y),(inverse,y,x,raw_y,raw_x)]:
+        if kind=="inverse" and curves:
+            forward_fn = curves[0].fn
+            bounds = x[[0,-1]]
+            inverse_fn = invert_forward(forward_fn,bounds,curves[0].coeff if forward=="linear" else None)
+            curves.append(Curve(kind,np.array([]),rx,ry,inverse_fn))
+            return curves,(bounds,np.maximum(0.,forward_fn(bounds)))
         if kind not in GT_TYPES:
             raise ValueError("未知 GT 类型")
         # Fit polynomials to measured pairs. Shape-preserving curves pool noisy plateaus.
@@ -154,6 +176,8 @@ def fit(kind,data,mask,names):
                 notes.append(f"{key} 输出超界，将作限幅。")
             model.update({key+'_type':curve.name,key+'_coeff':curve.coeff,key+'_x':bounds,
                           key+'_y':curve.fn(bounds)})
+        if names[1]=="inverse":
+            del model["gt_coeff"]
         model['dep_max'] = max(0.,float(model['dose_y'][1]))
         if model['dep_max']<=0:
             errors.append("正向模型没有有效深度。")

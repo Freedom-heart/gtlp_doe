@@ -139,6 +139,8 @@ def plot(kind, data, profile, width=820, height=210, scale=2, band=None, trace="
 
 
 def report(kind, data):
+    if "preview_xy" in data:
+        return plot(kind,data,False,900,360)
     result = Image.new("RGB",(1800,1080),"#d6e1eb")
     for i,profile in enumerate((True,False)):
         result.paste(plot(kind,data,profile,900,268), (0,544*i))

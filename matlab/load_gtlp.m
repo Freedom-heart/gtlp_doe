@@ -5,7 +5,18 @@ function [gt_model, lp_model] = load_gtlp(gt_file, lp_file)
 s = load(gt_file);
 g = s.gt_model;
 forward = curve(g.dose_type, g.dose_coeff);
-inverse = curve(g.gt_type, g.gt_coeff);
+if strcmp(g.gt_type,'inverse')
+    x = linspace(g.dose_x(1),g.dose_x(2),65537);
+    if strcmp(g.dose_type,'linear')
+        x = reshape(g.dose_coeff(1:end/2),1,[]);
+    elseif strcmp(g.dose_type,'pchip')
+        x = unique([x, reshape(g.dose_coeff(1:end/2),1,[])]);
+    end
+    [y,idx] = unique(forward(x),'last');
+    inverse = @(v) interp1(y,x(idx),bound(v,[y(1),y(end)]),'linear');
+else
+    inverse = curve(g.gt_type, g.gt_coeff);
+end
 g.dose_fit = @(x) max(0, forward(bound(x, g.dose_x)));
 g.gt_fit = @(x) bound(inverse(bound(x, g.gt_x)), g.dose_x);
 g.dose_y = g.dose_fit(g.dose_x);

@@ -73,7 +73,7 @@ if __name__ == "__main__":
     # Reference-only approval fixture. Interactive users must review their own fits.
     def fixture(kind,data):
         if kind=="GT":
-            return np.ones(len(data["raw_dose"]),bool),("pchip","pchip")
+            return np.ones(len(data["raw_dose"]),bool),("pchip","inverse")
         return data["valid_mask"],("lorentz2",)
 
     def measure(model):
@@ -89,4 +89,4 @@ if __name__ == "__main__":
         for file in work.iterdir():
             copyfile(file, RESULT/file.name)
     compare(RESULT)
-    print("另已更新独立的 PCHIP / lorentz2 回归样例和模型对照表。")
+    print("另已更新同曲线反求 PCHIP / lorentz2 回归样例和模型对照表。")

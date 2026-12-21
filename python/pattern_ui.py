@@ -65,7 +65,7 @@ class Recipe:
             tab.configure(bg="#eaf0f6", fg=MUTED)
         if self.canvas:
             self.canvas.delete("all")
-        self.mode.configure(text="")
+        self.mode.configure(text="预设无需加载 JSON")
         try:
             plan = self.design()
             if self.loaded:

@@ -5,8 +5,8 @@ from io import BytesIO
 
 import numpy as np
 from scipy.io import savemat
-from calibration import (read_measurement, gt_map, auto_line, profile, depth_trace,
-                         lp_trace, calibrate_gt, calibrate_lp)
+from calibration import (read_measurement, gt_depth, instrument_spacing, gt_map, auto_line, profile,
+                         lp_trace, lp_depth, calibrate_gt, calibrate_lp)
 from curves import report
 from converter import GTModel
 from fitting import fit
@@ -33,27 +33,29 @@ def prepare_pair(design, gt_csv, lp_csv, output, *, reverse=False, dx=None, dy=N
 def extract(design, gt_csv, lp_csv, g, p, reverse=False, dx=None, dy=None):
     data, step = read_measurement(gt_csv)
     z = gt_map(data, True)
+    step = instrument_spacing(data,step)
     line = np.asarray(g["line_pixels"]) if g else auto_line(z)
     spacing = g.get("spacing_um", [step.get("X") if dx is None else dx,
                                   step.get("Y") if dy is None else dy])
     if None in spacing:
         raise ValueError("GT 表头中缺少测量步长，请填写测量步长 Δx、Δy（μm）。")
     x, h = profile(z, line, *spacing)
-    gt, _ = calibrate_gt(x, depth_trace(x,h,g.get("refs_um")),
+    depth,refs = gt_depth(x,h,design,g.get("refs_um"))
+    gt, _ = calibrate_gt(x, depth,
                          width=g.get("width_um",5.), design=design)
     gt.update(line_pixels=line, spacing_um=spacing)
-    if g:
-        gt.update(refs_um=g["refs_um"])
+    if refs is not None:
+        gt.update(refs_um=refs)
     x, h = lp_trace(read_measurement(lp_csv)[0])
     if reverse:
         x, h = x[-1]-x[::-1], h[::-1]
-    depth = depth_trace(x,h,p.get("refs_um"))
+    depth,refs = lp_depth(x,h,design,p.get("refs_um"))
 
     def measure_lp(model):
         lp,_ = calibrate_lp(x,depth,model,bands=p.get("bands_um"),design=design,
                             allow_weak=range(1,len(design.periods_um)+1))
-        if p:
-            lp.update(refs_um=p["refs_um"])
+        if refs is not None:
+            lp.update(refs_um=refs)
         return lp
     return gt,measure_lp
 

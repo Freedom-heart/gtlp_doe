@@ -73,6 +73,15 @@ def positive(value, name):
     return value
 
 
+def instrument_spacing(data,step):
+    """The first column becomes the horizontal axis after transposition."""
+    if data.ndim==2 and "X" in step and "Y" in step:
+        delta = np.diff(data[:,0])
+        if np.allclose(delta,step["Y"],rtol=1e-5,atol=1e-8):
+            return {"X":step["Y"],"Y":step["X"]}
+    return step
+
+
 def gt_map(data, instrument=False):
     if data.ndim != 2:
         raise ValueError("GT 需要二维高度矩阵，请检查格式和表头行数。")
@@ -214,6 +223,67 @@ def auto_bands(x, depth, count):
     return np.array([(x[min(b+pad, len(x)-1)], x[max(0, c-1-pad)]) for (_, b), (c, _) in zip(gaps, gaps[1:])])
 
 
+def gt_depth(x,z,design,refs=None):
+    """Bracket the two deep markers so extra LP pixels cannot tilt the GT baseline."""
+    if design and refs is None:
+        dx = np.median(np.diff(x))
+        side = design.gt_side_um
+        # Find abrupt steps across a short distance. The first downward and
+        # last upward transitions must enclose the complete pair of markers.
+        n = max(1,round(.05*side/dx))
+        step = z[n:]-z[:-n]
+        if step.size:
+            threshold = .55*np.max(abs(step))
+            down,up = np.flatnonzero(step < -threshold),np.flatnonzero(step > threshold)
+            if len(down) and len(up):
+                left,right = x[down[0]+n//2],x[up[-1]+n//2]
+                nominal = (design.count+1)*design.pitch*design.pixel_um+side
+                if abs((right-left)/nominal-1)<.04:
+                    offsets = np.minimum([left-x[0],x[-1]-right],design.gt_gap_um)/2
+                    if min(offsets)>n*dx:
+                        refs = [left-offsets[0],right+offsets[1]]
+    return depth_trace(x,z,refs),refs
+
+
+def lp_depth(x, z, design, refs=None):
+    """Find substrate windows when a scan starts/ends inside a fiducial."""
+    depth = depth_trace(x,z,refs)
+    if refs is not None or design is None:
+        return depth,refs
+    try:
+        layout_bands(x,depth,design)
+        return depth,None
+    except ValueError:
+        pass
+    # Limit the search to the excess scan length. Avoid single spikes and
+    # edges by centering each reference in a broad high substrate plateau.
+    span = x[-1]-x[0]
+    margin = min(.12*span, .45*(span-list(design.bands())[-1][1]*design.pixel_um))
+    dx = np.median(np.diff(x))
+    if margin < 10*dx:
+        return depth,None
+    smooth = ndimage.uniform_filter1d(z, max(3,round(min(2.,margin/5)/dx)),mode="nearest")
+    tolerance = .04*np.ptp(np.percentile(smooth,[2,98]))
+    picked = []
+    for side in (x<=x[0]+margin,x>=x[-1]-margin):
+        high = np.percentile(smooth[side],95)
+        plateaus = runs(side & (smooth >= high-tolerance))
+        if not len(plateaus):
+            return depth,None
+        a,b = max(plateaus,key=lambda r:r[1]-r[0])
+        if b-a<5:
+            return depth,None
+        picked.append(float(x[(a+b)//2]))
+    candidate = depth_trace(x,z,picked)
+    try:
+        bands = layout_bands(x,candidate,design)
+    except ValueError:
+        return depth,None
+    if picked[0]<bands[0,0] and picked[1]>bands[-1,1]:
+        return candidate,picked
+    return depth,None
+
+
 def layout_bands(x, depth, design):
     """Anchor the complete LP strip in the scan, keeping every design index."""
     # Require an unexposed margin at each end. Use the contiguous exposed strip,
@@ -228,7 +298,8 @@ def layout_bands(x, depth, design):
     edges = np.array([(u,v) for u,v,_ in design.bands()])*design.pixel_um
     length = x[b-1]-x[a]+dx
     if abs(length/edges[-1,1]-1) > .05:
-        raise ValueError("LP 实测总长与图案不符，请核对配置并重选波段，保留全部段号。")
+        raise ValueError(f"LP 连续条带识别为 {length:.2f} μm，图案要求 {edges[-1,1]:.2f} μm（允许 ±5%）。"
+                         "请检查位置单位、线宽、是否扫全两端基底。预设正确时无需 JSON，可在手动 LP 重选两处空白基底或逐段选窗。")
     edges = x[a]+edges*(length/edges[-1,1])
     trim = .06*(edges[:,1]-edges[:,0])
     return edges + np.column_stack((trim,-trim))

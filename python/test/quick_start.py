@@ -14,7 +14,7 @@ GUIDE = """GTLP Studio 快速体验
 02-calibration  测量标定
 用 2 μm 预设或本目录内的 pattern.json，选择 gt.csv 和 lp.csv，步长留空。
 这组为模拟测量，预计 GT 最大深度 2 μm，LP 采用 9 段。点击“自动取样并复核模型”。
-复核页可点击曲线放大，点击段号查看单段轮廓。依次确认 GT 和 LP 模型后保存 MAT、点表和复核图。
+复核页可点击曲线放大，点击段号查看单段反算灰度。依次确认 GT 和 LP 模型后保存 MAT、点表和复核图。
 需要重选位置时点“返回调整取样”，再选手动标定 GT 或 LP。
 
 03-conversion  相位转换
@@ -24,7 +24,8 @@ GUIDE = """GTLP Studio 快速体验
 
 0920 实测复核
 test/result 包含 0.5 μm 实测曲线、点表、标定文件和软件截图。
-第 1 段信号弱，红叉表示未采用。前两张复核图可直接用图片查看器打开。
+第 1 段信号弱，红叉表示未采用。查看 GT_compare.png 和 LP_compare.png 了解推荐依据。
+本版默认 GT 同曲线反求，LP 为 lorentz2。用这里的 GT.mat 和 LP.mat 转换 03-conversion 的 phase.npy，预计自动上限 4 倍。
 """
 
 if __name__ == "__main__":

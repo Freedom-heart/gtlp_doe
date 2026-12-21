@@ -1,6 +1,6 @@
 # 0920 实测数据复核
 
-[新版软件的曲线复核和取样数据](../../python/test/result/README.md) · [GT 去倾斜与实测标定曲线](../../python/test/result/GT_review.png) · [LP 去倾斜与实测 MTF](../../python/test/result/LP_review.png)
+[新版软件的曲线复核和取样数据](../../python/test/result/README.md) · [GT 实测标定曲线](../../python/test/result/GT_review.png) · [LP 实测 MTF](../../python/test/result/LP_review.png)
 
 本批 LP 已确认为 **0.5 μm/像素**。标定与图案生成共用 [pattern.json](../patterns/0.5um/pattern.json)。原版 [cal_lp.m](../../original/matlab_gtlp/cal_lp.m) 的默认周期表对应另一张 1 μm 图，直接用于 0920 会错标前四段。新版 [GT_0920.mat](results/GT_0920.mat) 和 [LP_0920.mat](results/LP_0920.mat) 已重新计算，请配套使用。
 

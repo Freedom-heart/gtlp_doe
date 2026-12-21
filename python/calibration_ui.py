@@ -9,8 +9,8 @@ from PIL import Image, ImageTk
 from curves import plot, LEFT, RIGHT_PAD
 from fit_review import review as choose_model
 
-from calibration import (auto_line, calibrate_gt, calibrate_lp, depth_trace,
-                         gt_map, lp_trace, profile, read_measurement)
+from calibration import (auto_line, calibrate_gt, calibrate_lp,
+                         gt_depth, instrument_spacing, gt_map, lp_trace, lp_depth, profile, read_measurement)
 from calibrate import prepare_pair, confirm_pair, approved, export
 from pattern_ui import Recipe
 from widgets import Page, card, field, file_row, label, number, row as form_row, MUTED, BG, CARD, TEAL, EDGE
@@ -23,9 +23,9 @@ WIDTH = 780
 RIGHT = WIDTH - RIGHT_PAD
 
 
-def draw(canvas, kind, data, profile, band=None):
+def draw(canvas, kind, data, profile, band=None,trace="depth_um"):
     width, height = int(canvas["width"]), int(canvas["height"])
-    image = plot(kind, data, profile, width, height, band=band)
+    image = plot(kind, data, profile, width, height, band=band,trace=trace)
     canvas.photo = ImageTk.PhotoImage(image.resize((width,height),Image.Resampling.LANCZOS))
     canvas.delete("all")
     canvas.create_image(0, 0, anchor="nw", image=canvas.photo)
@@ -184,6 +184,8 @@ class Calibration(tk.Toplevel):
                 raise ValueError("有效块数与当前图案配置不符。")
             data, spacing = read_measurement(self.path.get(), self.key.get().strip(),
                                              int(self.skip.get()) if self.skip.get() else None)
+            if self.is_gt and self.instrument.get():
+                spacing = instrument_spacing(data,spacing)
             dx = float(self.dx.get()) if self.dx.get() else spacing.get("X")
             if self.is_gt:
                 self.z = gt_map(data, self.instrument.get())
@@ -198,7 +200,7 @@ class Calibration(tk.Toplevel):
                 self.p = [float(v) for v in re.split(r"[,，;\s]+", self.periods.get().strip())]
                 if self.design and (tuple(self.p) != tuple(self.design.periods_um)
                                     or float(self.amp.get()) != self.design.amplitude):
-                    raise ValueError("周期或振幅与配置不符，请重新载入对应的 pattern.json。")
+                    raise ValueError("周期或振幅与当前图案不符，请核对线宽预设或载入自定义配置。")
                 self.x, self.h = lp_trace(data, dx)
                 if self.reverse.get():
                     self.x, self.h = self.x[-1]-self.x[::-1], self.h[::-1]
@@ -226,7 +228,10 @@ class Calibration(tk.Toplevel):
         self.fit.delete("all")
         self.result = None
         try:
-            depth = depth_trace(self.x, self.h, self.refs)
+            if self.is_gt:
+                depth,self.refs = gt_depth(self.x,self.h,self.design,self.refs)
+            else:
+                depth,self.refs = lp_depth(self.x,self.h,self.design,self.refs)
             draw(self.trace, self.kind, dict(distance_um=self.x, depth_um=depth), True)
             if self.is_gt:
                 result, windows = calibrate_gt(self.x, depth, int(self.count.get()),
@@ -401,23 +406,20 @@ class CalibrationPage(Page):
         ttk.Button(head, text="返回调整取样", command=lambda:self.tabs.select(self.form)).pack(side="right")
         label(head, summary, 14, TEAL, True).pack(side="left")
         label(self.review, str(folder), 12, MUTED, wraplength=700, justify="left").pack(anchor="w")
-        label(self.review, "绿色为取样窗，橙线为指定基底，浅红色为排除段。点击曲线放大，点击段号查看局部。", 13, MUTED).pack(anchor="w", pady=5)
+        label(self.review, "圆点为采用的实测值，红叉为排除点。点击曲线放大，点击段号查看反算灰度。", 13, MUTED).pack(anchor="w", pady=5)
         grid = form_row(self.review,0)
-        for j in range(2):
-            grid.columnconfigure(j, weight=1, uniform="graphs")
-        for i,(kind,model) in enumerate(models.items()):
-            for j,profile in enumerate((True,False)):
-                chart = tk.Canvas(grid, width=340, height=196, bg=CARD, cursor="hand2",
-                                  highlightbackground=EDGE, highlightthickness=1)
-                chart.grid(row=i,column=j,sticky="ew",padx=3,pady=3)
-                self.charts[kind,profile] = chart
-                def refresh(e,k=kind,m=model,p=profile):
-                    w = e.width-2
-                    if w>300 and (not hasattr(e.widget,"photo") or int(e.widget["width"])!=w):
-                        e.widget.configure(width=w)
-                        draw(e.widget,k,m,p)
-                chart.bind("<Configure>",refresh)
-                chart.bind("<Button-1>",lambda e,k=kind,m=model,p=profile:self.enlarge(k,m,p))
+        for kind,model in models.items():
+            chart = tk.Canvas(grid,width=680,height=215,bg=CARD,cursor="hand2",
+                              highlightbackground=EDGE,highlightthickness=1)
+            chart.pack(fill="x",pady=3)
+            self.charts[kind,False] = chart
+            def refresh(e,k=kind,m=model):
+                w = e.width-2
+                if w>300 and (not hasattr(e.widget,"photo") or int(e.widget["width"])!=w):
+                    e.widget.configure(width=w)
+                    draw(e.widget,k,m,False)
+            chart.bind("<Configure>",refresh)
+            chart.bind("<Button-1>",lambda e,k=kind,m=model:self.enlarge(k,m,False))
         if "LP" in models:
             lp = models["LP"]
             bands = form_row(self.review,0)
@@ -435,12 +437,12 @@ class CalibrationPage(Page):
 
     def enlarge(self, kind, model, profile, band=None):
         window = tk.Toplevel(self)
-        window.title(kind + (" · 去倾斜深度" if profile else " · 实测标定曲线"))
+        window.title(kind + (" · 反算灰度" if profile else " · 实测标定曲线"))
         window.transient(self.winfo_toplevel())
         canvas = tk.Canvas(window, width=min(1120, self.winfo_screenwidth()-80),height=460,
                            bg=CARD, highlightthickness=0)
         canvas.pack()
-        draw(canvas, kind, model, profile, band)
+        draw(canvas, kind, model, profile, band,trace="dose_trace" if profile else "depth_um")
         window.resizable(False,False)
         window.bind("<Escape>",lambda e:window.destroy())
         return window
