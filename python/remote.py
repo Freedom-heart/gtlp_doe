@@ -14,6 +14,7 @@ import zipfile
 import numpy as np
 import paramiko
 from optics import Ideal
+from losses import Loss
 
 
 @dataclass(frozen=True)
@@ -120,13 +121,13 @@ if size:
 """
 
 
-def package(fp,proc,initial,planes,targets,steps,rate):
-    job = dict(pitch=proc.pitch,planes=[asdict(p) for p in planes],steps=steps,rate=rate)
+def package(fp,proc,initial,planes,targets,steps,rate,criterion=Loss(),interval=0):
+    job = dict(pitch=proc.pitch,criterion=asdict(criterion),preview_every=interval,planes=[asdict(p) for p in planes],steps=steps,rate=rate)
     with zipfile.ZipFile(fp,"w") as archive:
         def add(name,data):
             with archive.open(name,"w",force_zip64=True) as out:
                 np.save(out,data,allow_pickle=False)
-        for name in ("gpu_worker.py","torch_process.py","optics.py"):
+        for name in ("gpu_worker.py","torch_process.py","optics.py","losses.py"):
             archive.write(Path(__file__).with_name(name),name)
         if not isinstance(proc,Ideal):
             gt = proc.gt
@@ -137,12 +138,14 @@ def package(fp,proc,initial,planes,targets,steps,rate):
         add("start.npy",initial)
         for i,target in enumerate(targets):
             add(f"t{i}.npy",target.astype("float32"))
+            if "energy" in criterion.names:
+                add(f"mask{i}.npy",target>target.mean())
     size = fp.tell()
     fp.seek(0)
     return size
 
 
-def exchange(login,fp=None,size=0,shape=None,ideal=False,steps=0,cancel=None,progress=None):
+def exchange(login,fp=None,size=0,shape=None,ideal=False,steps=0,cancel=None,progress=None,monitor=None,mode="MSE"):
     tr = connect(login)
     done = threading.Event()
     def watch():
@@ -187,13 +190,27 @@ def exchange(login,fp=None,size=0,shape=None,ideal=False,steps=0,cancel=None,pro
         while block:=fp.read(262144):
             channel.sendall(block)
         history = []
+        best_score = float("inf")
         for i in range(steps+1):
-            tag,num,value = line().split()
+            tag,num,value,h,w = line().split()
             if tag!="STEP" or int(num)!=i or not np.isfinite(float(value)):
                 raise ValueError("远端进度异常。")
             history.append(float(value))
+            best_score = min(best_score,history[-1])
+            h,w = int(h),int(w)
+            frame = None
+            if (h,w)!=(0,0):
+                stride = (max(shape)+191)//192
+                if (h,w)!=tuple((n+stride-1)//stride for n in shape):
+                    raise ValueError("远端相位预览尺寸无效。")
+                raw = stream.read(h*w)
+                if len(raw)!=h*w:
+                    raise ValueError("远端相位预览不完整。")
+                frame = np.frombuffer(raw,np.uint8).reshape(h,w)
+            if monitor:
+                monitor(i,history[-1],frame)
             if progress:
-                progress(f"{info} · {i}/{steps} · MSE {history[-1]:.6g} · 最佳 {min(history):.6g}")
+                progress(f"{info} · {i}/{steps} · {mode} {history[-1]:.6g} · 最佳 {best_score:.6g}")
         dtype = np.dtype("<f4" if ideal else "uint8")
         expected = int(np.prod(shape))*dtype.itemsize
         if line()!=f"RESULT {expected}":
@@ -212,7 +229,7 @@ def exchange(login,fp=None,size=0,shape=None,ideal=False,steps=0,cancel=None,pro
             raise InterruptedError("已取消远端任务。")
 
 
-def remote_optimize(login,proc,initial,planes,targets,steps,rate,cancel=None,progress=None):
+def remote_optimize(login,proc,initial,planes,targets,steps,rate,cancel=None,progress=None,criterion=Loss(),monitor=None,interval=5):
     with tempfile.TemporaryFile() as fp:
-        size = package(fp,proc,initial,planes,targets,steps,rate)
-        return exchange(login,fp,size,initial.shape,isinstance(proc,Ideal),steps,cancel,progress)
+        size = package(fp,proc,initial,planes,targets,steps,rate,criterion,interval if monitor else 0)
+        return exchange(login,fp,size,initial.shape,isinstance(proc,Ideal),steps,cancel,progress,monitor,criterion.mode)

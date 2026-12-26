@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy import fft
 from scipy.special import expit
+from losses import Loss,sample_phase
 
 
 
@@ -150,8 +151,8 @@ class Process:
         return np.where(active,slope,0.)
 
 
-def objective(process,dose,planes,targets,operators,gradient=True):
-    """Mean intensity MSE and exact adjoint gradient w.r.t. continuous gray levels."""
+def objective(process,dose,planes,targets,operators,gradient=True,criterion=Loss(),snapshot=None):
+    """Equal-weight plane loss with an adjoint derivative for gray levels or phase."""
     if not planes or len(planes)!=len(targets) or len(operators)!=len(planes):
         raise ValueError("每个观测面需提供一张目标强度图。")
     if isinstance(process,Ideal):
@@ -160,6 +161,8 @@ def objective(process,dose,planes,targets,operators,gradient=True):
         x = process.filter(dose)
         depth = process.gt.dose_to_depth(x)
         height = process.gt.max_depth_um-depth
+    if snapshot is not None:
+        snapshot(height)
     if gradient:
         grad = np.zeros_like(height)
     loss = 0.
@@ -171,11 +174,11 @@ def objective(process,dose,planes,targets,operators,gradient=True):
             source = illumination(process.shape,process.pitch,plane)
         field = source*np.exp(1j*height*plane.scale)
         out = propagate(field,H)
-        error = abs(out)**2-target
-        loss += np.mean(error**2)
+        value,error = criterion.numpy(abs(out)**2,target,gradient)
+        loss += value
         if gradient:
             back = propagate(out*error,H,True)
-            grad += 4*plane.scale*(field.conj()*back).imag/dose.size
+            grad += 2*plane.scale*(field.conj()*back).imag/dose.size
         del H,field,out,error
         if gradient:
             del back
@@ -190,10 +193,13 @@ def objective(process,dose,planes,targets,operators,gradient=True):
     return loss/len(planes),derivative
 
 
-def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None):
+def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None,criterion=Loss(),monitor=None,interval=5):
     """Projected Adam. Compare actual rounded exposures, including the initial BMP."""
     if steps<1 or not np.isfinite(rate) or rate<=0:
         raise ValueError("优化迭代次数和学习率必须为正。")
+    if interval<1:
+        raise ValueError("相位预览间隔须至少为 1 步。")
+    scale = Plane(650,0,planes[0].index).scale
     dose = initial.astype(float)
     cache = dose.size*len(planes)<=2_000_000
     ideal = isinstance(process,Ideal)
@@ -206,16 +212,21 @@ def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None
         if cancel and cancel.is_set():
             raise ValueError("已停止优化。")
         pixels = dose.copy() if ideal else np.rint(dose).astype(np.uint8)
-        score,grad = objective(process,pixels,planes,targets,ops,ideal and i<steps)
+        frame = []
+        capture = monitor is not None and (i%interval==0 or i==steps)
+        score,grad = objective(process,pixels,planes,targets,ops,ideal and i<steps,criterion,
+                               (lambda h:frame.append(sample_phase(h,scale))) if capture else None)
+        if monitor:
+            monitor(i,float(score),frame[0] if frame else None)
         history.append(float(score))
         if score<best_loss:
             best,best_loss = pixels,score
         if progress:
-            progress(f"迭代 {i}/{steps}    MSE {score:.6g}    最佳 {best_loss:.6g}")
+            progress(f"迭代 {i}/{steps}    {criterion.mode} {score:.6g}    最佳 {best_loss:.6g}")
         if i==steps:
             break
         if not ideal:
-            _,grad = objective(process,dose,planes,targets,ops)
+            _,grad = objective(process,dose,planes,targets,ops,criterion=criterion)
         m,v = .9*m+.1*grad,.999*v+.001*grad**2
         dose -= rate*(m/(1-.9**(i+1)))/(np.sqrt(v/(1-.999**(i+1)))+eps)
         if ideal:

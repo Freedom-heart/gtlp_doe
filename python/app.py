@@ -77,7 +77,7 @@ class App:
         self.show(0)
 
     def wheel(self, event):
-        if not isinstance(event.widget, ttk.Combobox):
+        if not isinstance(event.widget, (ttk.Combobox,tk.Text)):
             self.view.yview_scroll(-1 if event.delta>0 else 1, "units")
 
     def show(self, index):

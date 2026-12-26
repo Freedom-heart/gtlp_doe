@@ -2,6 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
+import csv
 import itertools
 from dataclasses import asdict
 import re
@@ -12,7 +13,9 @@ import numpy as np
 from PIL import Image,ImageTk,ImageOps
 from optics import Plane,Ideal,illumination,Process,kernel,method,optimize,propagate
 from ssh_ui import RemotePanel
-from widgets import Page,card,row,label,field,file_row,number,MUTED,TEAL
+from losses import Loss,PRESETS
+from live_ui import Monitor
+from widgets import BG,CARD,NAV,font,EDGE,Page,card,row,label,field,file_row,number,MUTED,TEAL
 
 
 def planes_for(waves,distances,index,sources=None,product=False):
@@ -46,7 +49,7 @@ def save_map(folder,name,data,colors):
 
 
 def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,rate=1.,cancel=None,
-             ideal_size=None,login=None,progress=None):
+             ideal_size=None,login=None,progress=None,criterion=Loss(),monitor=None,interval=5):
     ideal = ideal_size is not None
     if ideal:
         if not steps or not 2<=ideal_size<=16000:
@@ -69,10 +72,19 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
     proc = Ideal((rows,cols),pitch,planes[0].index) if ideal else Process(gt,lp,dose.shape,pitch)
     device = "Local CPU"
     root = Path(folder)
-    if (root/"simulation.json").exists():
+    if root.exists() and not root.is_dir():
+        raise ValueError("输出位置必须是文件夹。")
+    names = ["height_um.npy","height_um.png","simulation.json"]
+    if steps:
+        names += ["loss.csv","phase_650nm.npy" if ideal else "optimized.bmp"]
+    names += [f"{i:02d}_{kind}.{ext}" for i in range(1,len(planes)+1)
+              for kind in ("phase_rad","intensity") for ext in ("png","npy")]
+    if any((root/name).exists() for name in names):
         raise FileExistsError("已有同名模拟结果，请选择新文件夹。")
     history = []
     if steps:
+        if interval<1:
+            raise ValueError("相位预览间隔须至少为 1 步。")
         if steps<1 or not np.isfinite(rate) or rate<=0:
             raise ValueError("优化迭代次数和学习率必须为正。")
         if len(targets)!=len(planes):
@@ -83,27 +95,35 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
                 target = np.asarray(im.convert("L").resize((cols,rows),Image.Resampling.LANCZOS),float)
             if not target.any():
                 raise ValueError("目标图不能全黑。")
-            images.append(target*(.5/target.mean()))
+            if "energy" in criterion.names and np.ptp(target)==0:
+                raise ValueError("目标图为均匀亮度，无法划分目标能量区域。请换图或使用 MSE。")
+            images.append(target*(criterion.target_mean/target.mean()))
         if ideal:
             dose = np.full((rows,cols),np.pi)
         if login:
             from remote import remote_optimize
-            dose,history,device = remote_optimize(login,proc,dose,planes,images,steps,rate,cancel,progress)
+            dose,history,device = remote_optimize(login,proc,dose,planes,images,steps,rate,cancel,progress,criterion,monitor,interval)
         else:
-            dose,history = optimize(proc,dose,planes,images,steps,rate,cancel,progress)
+            dose,history = optimize(proc,dose,planes,images,steps,rate,cancel,progress,criterion,monitor,interval)
     height = proc.height(dose)
     root.mkdir(exist_ok=True,parents=True)
     metadata = dict(shape=list(dose.shape),pitch_um=pitch,L_mm=cols*pitch/1000,
                     planes=[],device=device,mode="ideal" if ideal else "exposure")
     if ideal:
-        metadata.update(reference_nm=650,phase_mse=history)
+        metadata.update(reference_nm=650)
     else:
-        metadata.update(cutoff_um_inv=proc.cutoff,gt_id=proc.gt.gt_id,rounded_mse=history,
+        metadata.update(cutoff_um_inv=proc.cutoff,gt_id=proc.gt.gt_id,
                         input_bmp=Path(bmp).name,pattern_id=proc.gt.pattern_id)
     if steps:
-        metadata["optimization"] = dict(steps=steps,learning_rate=rate,
-            targets=[Path(t).name for t in targets],target_mean=.5,
-            best_step=int(np.argmin(history)),best_mse=min(history))
+        if criterion.mode=="MSE":
+            metadata["phase_mse" if ideal else "rounded_mse"] = history
+        metadata["optimization"] = dict(steps=steps,learning_rate=rate,mode=criterion.mode,
+            expression=criterion.expression,energy_goal=criterion.goal,preview_interval=interval,
+            loss_history=history,best_loss=min(history),
+            targets=[Path(t).name for t in targets],target_mean=criterion.target_mean,
+            best_step=int(np.argmin(history)))
+        if criterion.mode=="MSE":
+            metadata["optimization"]["best_mse"] = min(history)
     previews = []
     with TemporaryDirectory(dir=root) as tmp:
         dest = Path(tmp)
@@ -111,6 +131,11 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             np.save(dest/"phase_650nm.npy",dose)
         elif steps:
             Image.fromarray(dose).save(dest/"optimized.bmp")
+        if steps:
+            with (dest/"loss.csv").open("w",encoding="utf-8-sig",newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow(["step","loss","best_loss"])
+                writer.writerows(zip(range(len(history)),history,np.minimum.accumulate(history)))
         save_map(dest,"height_um",height,("#102441","#50e6cc"))
         for i,p in enumerate(planes,1):
             if cancel and cancel.is_set():
@@ -126,36 +151,49 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             metrics = dict(**asdict(p),n=p.n,method=method(dose.shape,pitch,p),peak=float(intensity.max()))
             if steps:
                 target = images[i-1]
-                mse = float(np.mean((intensity-target)**2))
-                metrics.update(target=Path(targets[i-1]).name,mse=mse,
-                               rrmsd=float(np.sqrt(mse/np.mean(target**2))))
+                metrics.update(target=Path(targets[i-1]).name,**criterion.numpy(intensity,target,False,True))
             metadata["planes"].append(metrics)
             previews.append((f"{i} · {describe(p)} · "+metrics["method"],prefix))
         if steps:
+            verified = float(np.mean([m["loss"] for m in metadata["planes"]]))
+            metadata["optimization"]["verified_loss"] = verified
             metadata["optimization"]["verified_mse"] = float(np.mean([m["mse"] for m in metadata["planes"]]))
-        (dest/"simulation.json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
+        (dest/"simulation.json").write_text(json.dumps(metadata,indent=2,ensure_ascii=False,allow_nan=False),encoding="utf-8")
         files = list(dest.iterdir())
         if any((root/path.name).exists() for path in files):
             raise FileExistsError("已有同名模拟结果，请选择新文件夹。")
+        if cancel and cancel.is_set():
+            raise InterruptedError("已停止，未写入结果。")
         for path in files:
             path.rename(root/path.name)
     summary = f"{cols} × {rows} px   ·   高度 {height.min():.4g}～{height.max():.4g} μm   ·   L = {cols*pitch/1000:g} mm"
     if history:
         title = "相位设计" if ideal else "8 位曝光"
-        summary += f"   ·   {title} MSE {history[0]:.5g} → {metadata['optimization']['verified_mse']:.5g}"
+        summary += f"   ·   {title} {criterion.mode} {history[0]:.5g} → {verified:.5g}"
     return root,previews,summary
 
 
 class SimulationPage(Page):
     def __init__(self,parent):
-        super().__init__(parent,"加工与光场","从曝光灰度预测 DOE 高度、相位和传播光强。支持多波长、多平面联合优化，或直接设计 650 nm 基准相位。")
+        super().__init__(parent,"加工与光场","多波长、多平面 DOE 设计与直写预测")
+        nav = row(self,(0,14))
+        self.panels = [tk.Frame(self,bg=BG) for _ in range(5)]
+        self.tabs = []
+        for i,title in enumerate(["光学设置","目标与损失","计算设备","迭代监视","模拟结果"]):
+            nav.columnconfigure(i,weight=1,uniform="tab")
+            btn = tk.Button(nav,text=title,font=font(14,"bold"),cursor="hand2",bg=CARD,fg=MUTED,
+                            activebackground="#d6f4ed",activeforeground=TEAL,relief="flat",borderwidth=0,
+                            pady=9,command=lambda n=i:self.section(n))
+            btn.grid(row=0,column=i,padx=(0,3),sticky="ew")
+            self.tabs.append(btn)
+        setup,self.options,compute,tracking,self.results = self.panels
         self.bmp,self.gt,self.lp,self.out = [tk.StringVar() for _ in range(4)]
         self.ideal = tk.BooleanVar()
         self.size = tk.StringVar(value="3000")
-        line = row(self)
+        mode_line = line = row(setup,(0,12))
         ttk.Radiobutton(line,text="实测 GT / LP 直写",variable=self.ideal,value=False,command=self.change_mode).pack(side="left")
         ttk.Radiobutton(line,text="理想相位设计",variable=self.ideal,value=True,command=self.change_mode).pack(side="left",padx=16)
-        self.inputs = box = card(self,"加工输入")
+        self.inputs = box = card(setup,"输入与保存")
         self.source = tk.StringVar(value="平面波")
         self.d1 = tk.StringVar(value="100")
         self.product = tk.BooleanVar()
@@ -169,7 +207,7 @@ class SimulationPage(Page):
                               ("LP 模型",self.lp,"*.mat"),("输出文件夹",self.out,"folder")]:
             file_row(box,name,var,kind)
             self.file_rows.append(box.winfo_children()[-1])
-        box = card(self,"观测面")
+        box = card(setup,"采样与照明")
         self.pitch,self.length,self.wave,self.z,self.n = [tk.StringVar(value=v) for v in (".5","","650","10","")]
         line = row(box)
         field(line,"pitch (μm)",self.pitch,6)
@@ -195,35 +233,77 @@ class SimulationPage(Page):
         self.recipe()
         self.inverse = tk.BooleanVar()
         self.steps,self.rate = tk.StringVar(value="30"),tk.StringVar(value="1")
-        line = row(self)
-        self.check = ttk.Checkbutton(line,text="优化曝光 BMP",variable=self.inverse,command=self.toggle)
-        self.check.pack(side="left")
-        self.checkline = line
-        label(line,"  关闭时只模拟输入；开启后保留实测模型下 MSE 最低的 8 位曝光图。",12,MUTED).pack(side="left")
-        self.options = tk.Frame(self,bg=self["bg"])
-        line = row(self.options)
-        field(line,"迭代次数",self.steps,6)
-        field(line,"学习率",self.rate,6)
+        self.check = ttk.Checkbutton(mode_line,text="优化曝光 BMP",variable=self.inverse,command=self.toggle)
+        self.check.pack(side="right")
+
+        self.mode = tk.StringVar(value="MSE")
+        self.expression = tk.StringVar(value=PRESETS["自定义"])
+        self.goal = tk.StringVar(value="50")
+        self.energy = tk.StringVar(value="50")
+        self.interval = tk.StringVar(value="5")
+        targetbox = card(self.options,"目标光强")
+        line = row(targetbox)
         ttk.Button(line,text="追加目标图",command=self.add).pack(side="left")
-        label(line,"  按观测面顺序，每行一路径",12,MUTED).pack(side="left")
-        self.paths = tk.Text(self.options,height=3,width=42,wrap="none")
-        self.paths.pack(fill="x")
-        self.remote = RemotePanel(self.options)
+        ttk.Button(line,text="清空",command=lambda:self.paths.delete("1.0","end")).pack(side="left",padx=8)
+        self.count = label(line,size=13,color=TEAL,bold=True)
+        self.count.pack(side="right")
+        label(line,"按观测面顺序，每行一张图片",12,MUTED).pack(side="left",padx=6)
+        paths_area = row(targetbox,0)
+        self.paths = tk.Text(paths_area,height=4,width=42,wrap="none",bg="#f6f9fc",
+                             padx=10,pady=6,bd=0,highlightthickness=1,highlightbackground=EDGE,font=font(12))
+        vertical = ttk.Scrollbar(paths_area,command=self.paths.yview)
+        self.paths.configure(yscrollcommand=vertical.set)
+        vertical.pack(side="right",fill="y")
+        self.paths.pack(side="left",fill="x",expand=True)
+        scroll = ttk.Scrollbar(targetbox,orient="horizontal",command=self.paths.xview)
+        scroll.pack(fill="x")
+        self.paths.configure(xscrollcommand=scroll.set)
+        self.paths.bind("<<Modified>>",self.count_paths)
+        self.count_paths()
+        options = card(self.options,"优化策略")
+        line = row(options)
+        field(line,"迭代次数",self.steps,7)
+        field(line,"学习率",self.rate,7)
+        field(line,"预览间隔（步）",self.interval,6)
+        line = row(options)
+        label(line,"损失函数",13,MUTED).pack(side="left",padx=(0,8))
+        ttk.Combobox(line,textvariable=self.mode,values=list(PRESETS),width=14,state="readonly").pack(side="left",padx=(0,14))
+        field(line,"目标均值 (%)",self.energy,5)
+        self.goal_entry = field(line,"区域能量 (%)",self.goal,5)
+        line = row(options)
+        self.formula = field(line,"每面损失",self.expression,48)
+        self.help = label(options,size=12,color=MUTED,wraplength=700,justify="left")
+        self.help.pack(anchor="w",pady=(5,0))
+        self.custom = PRESETS["自定义"]
+        self.mode.trace_add("write",self.set_loss)
+        self.set_loss()
+        self.remote = RemotePanel(compute)
+        box = card(compute,"计算说明")
+        label(box,"本机使用 CPU。远端运行 PyTorch 优化，回传后在本机复算。纯模拟始终在本机运行。",12,MUTED,wraplength=680,justify="left").pack(anchor="w")
+        self.monitor = Monitor(tracking)
+        self.determinate = False
         self.note = None
-        self.footer("运行并保存","建议先用小图验证。大尺寸优化需要较多内存和时间。")
+        self.footer("运行并保存","选择输入与保存位置，或切换至理想相位设计。")
         self.cancel = threading.Event()
-        ttk.Button(self.actions,text="停止",command=self.cancel.set).pack(side="right")
-        self.results = tk.Frame(self,bg=self["bg"])
-        self.results.pack(fill="x")
-        self.menu = ttk.Combobox(self.results,state="readonly")
+        self.stop = ttk.Button(self.actions,text="停止",command=self.cancel.set,state="disabled")
+        self.stop.pack(side="right")
+        self.has_result = False
+        self.result_box = card(self.results,"观测面结果")
+        self.metrics = label(self.result_box,size=13,color=TEAL,wraplength=680,justify="left")
+        self.metrics.pack(anchor="w",pady=(0,8))
+        self.toggle()
+        self.section(0)
+        self.menu = ttk.Combobox(self.result_box,state="readonly")
         self.menu.bind("<<ComboboxSelected>>",self.preview)
         self.menu.pack(fill="x")
         self.views = []
+        self.view_titles = []
         for text in ["预测高度 (μm)","相位 (rad)","相对光强"]:
-            frame = tk.Frame(self.results,bg=self["bg"])
+            frame = tk.Frame(self.result_box,bg=CARD)
             frame.pack(side="left",expand=True)
-            label(frame,text,13,TEAL,True).pack()
-            im = tk.Label(frame,bg=self["bg"])
+            self.view_titles.append(label(frame,text,13,TEAL,True))
+            self.view_titles[-1].pack(pady=12)
+            im = tk.Label(frame,bg=CARD)
             im.pack()
             self.views.append(im)
 
@@ -232,14 +312,14 @@ class SimulationPage(Page):
             for r in self.file_rows[:3]:
                 r.pack_forget()
             self.grid_size.pack(before=self.file_rows[-1],fill="x")
-            self.checkline.pack_forget()
+            self.check.pack_forget()
             self.inverse.set(True)
             self.rate.set("0.02")
         else:
             self.grid_size.pack_forget()
             for r in self.file_rows[:3]:
                 r.pack(before=self.file_rows[-1],fill="x",pady=4)
-            self.checkline.pack(before=self.options if self.options.winfo_manager() else self.actions,fill="x")
+            self.check.pack(side="right")
             self.inverse.set(False)
             self.rate.set("1")
         self.toggle()
@@ -268,21 +348,78 @@ class SimulationPage(Page):
             shots = self.planes()
             text = "    ".join(f"{i} · {describe(p)}" for i,p in enumerate(shots,1))
             self.plan.configure(text=f"共 {len(shots)} 面    "+text)
+            if hasattr(self,"paths"):
+                self.count_paths()
         except ValueError as exc:
             self.plan.configure(text=str(exc))
 
+    def set_loss(self,*args):
+        mode = self.mode.get()
+        if getattr(self,"previous_mode",None)=="自定义":
+            self.custom = self.expression.get()
+        self.previous_mode = mode
+        self.expression.set(self.custom if mode=="自定义" else PRESETS[mode])
+        self.formula.configure(state="normal" if mode=="自定义" else "readonly")
+        self.goal_entry.configure(state="normal" if mode in ("目标区域能量","自定义") else "disabled")
+        text = {
+            "MSE":"最小化预测与目标的逐像素均方误差。目标均值按入射强度的百分比设置。",
+            "RRMSD":"相对均方根偏差，按目标图的二范数归一化。各观测面等权。",
+            "目标区域能量":"目标区域为高于目标均值的像素。仅约束区域内能量占入射能量的比例，不能保证图形细节。",
+            "自定义":"可用 mse、rrmsd、energy（区域能量）、total（全图能量）、goal（区域目标）。支持括号、+ − * / 和 **2，除数须为正常量。"
+        }
+        self.help.configure(text=text[mode])
+
+    def section(self,index):
+        for i,(panel,btn) in enumerate(zip(self.panels,self.tabs)):
+            if i!=index:
+                panel.pack_forget()
+            btn.configure(bg=TEAL if i==index else CARD,fg="white" if i==index else MUTED)
+        anchor = self.bar if self.bar.winfo_manager() else self.actions
+        self.panels[index].pack(before=anchor,fill="x")
+        self.active = index
+        if self.winfo_ismapped() and isinstance(self.master,tk.Canvas):
+            self.master.yview_moveto(0)
+
+    def count_paths(self,*_):
+        if self.paths.edit_modified():
+            self.paths.edit_modified(False)
+        count = sum(bool(line.strip()) for line in self.paths.get("1.0","end").splitlines())
+        try:
+            n = len(self.planes())
+        except ValueError:
+            n = "?"
+        self.count.configure(text=f"{count} / {n} 张",fg=TEAL if n==count else "#ac6424")
+
     def toggle(self):
-        if self.inverse.get():
-            self.options.pack(before=self.actions,fill="x")
-        else:
-            self.options.pack_forget()
+        opt = self.inverse.get()
+        for i in (1,2):
+            self.tabs[i].configure(state="normal" if opt else "disabled")
+        self.tabs[3].configure(state="normal" if opt or self.monitor.values_list else "disabled")
+        self.tabs[4].configure(state="normal" if self.has_result else "disabled")
+        self.button.configure(text="开始优化" if opt else "运行并保存")
+        if not self.busy:
+            self.status.set("在「目标与损失」中添加目标图并设置优化参数。" if opt else "只预测加工效果。勾选「优化曝光 BMP」可设置目标与损失。")
+
+    def update_progress(self):
+        self.monitor.drain()
+
+    def error(self,exc):
+        self.stop.state(["disabled"])
+        if isinstance(exc,InterruptedError) or self.cancel.is_set():
+            self.cancel.clear()
+            self.status.set("任务已停止，未保存未完成的设计。")
+            return
+        super().error(exc)
 
     def add(self):
         paths = filedialog.askopenfilenames(filetypes=[("目标光强","*.png *.jpg *.bmp *.tif *.tiff")])
         for path in paths:
+            if self.paths.get("1.0","end-1c") and self.paths.get("end-2c","end-1c")!="\n":
+                self.paths.insert("end","\n")
             self.paths.insert("end",path+"\n")
 
     def prepare(self):
+        self.cancel.clear()
         inputs = [v.get().strip() for v in (self.bmp,self.gt,self.lp,self.out)]
         ideal = self.ideal.get()
         if ideal and not inputs[-1]:
@@ -297,22 +434,56 @@ class SimulationPage(Page):
                 raise ValueError("请输入正整数迭代次数。")
             steps,rate = int(self.steps.get()),number(self.rate,"学习率")
         paths = [t.strip() for t in self.paths.get("1.0","end").splitlines() if t.strip()]
-        self.cancel.clear()
+        criterion,interval = Loss(),5
+        if steps:
+            if len(paths)!=len(planes):
+                self.section(1)
+                raise ValueError(f"共 {len(planes)} 个观测面，请按顺序添加 {len(planes)} 张目标图。")
+            if not self.interval.get().isdigit() or int(self.interval.get())<1:
+                raise ValueError("相位预览间隔应为正整数。")
+            interval = int(self.interval.get())
+            goal = number(self.goal,"区域能量")/100 if self.mode.get() in ("目标区域能量","自定义") else .5
+            criterion = Loss(self.mode.get(),self.expression.get(),number(self.energy,"目标均值")/100,goal)
+        if ideal and not self.size.get().isdigit():
+            raise ValueError("请输入正方形网格边长。")
         size = int(self.size.get()) if ideal else None
         login = self.remote.login() if steps and self.remote.enabled.get() else None
         self.note = ""
+        self.determinate = bool(steps)
+        self.has_result = False
+        self.tabs[4].configure(state="disabled")
+        self.stop.state(["!disabled"])
+        if steps:
+            self.tabs[3].configure(state="normal")
+            self.monitor.reset(steps,criterion.mode,("SSH · "+login.device) if login else "本机 CPU",interval)
+            self.section(3)
         return lambda:simulate(*inputs,planes,pitch,length,paths,steps,rate,self.cancel,size,login,
-                               lambda text:setattr(self,"note",text))
+                               lambda text:setattr(self,"note",text),criterion,self.monitor.receive,interval)
 
     def finished(self,result):
         self.rootdir,self.items,summary = result
+        self.stop.state(["disabled"])
+        self.has_result = True
+        self.toggle()
+        self.details = json.loads((self.rootdir/"simulation.json").read_text(encoding="utf-8"))
+        self.view_titles[0].configure(text="等效高度 (μm)" if self.details["mode"]=="ideal" else "预测高度 (μm)")
         self.status.set(summary)
         self.menu.configure(values=[name for name,_ in self.items])
         self.menu.current(0)
         self.preview()
+        self.section(4)
 
     def preview(self,*args):
-        prefix = self.items[self.menu.current()][1]
+        i = self.menu.current()
+        if i<0:
+            return
+        prefix = self.items[i][1]
+        m = self.details["planes"][i]
+        text = f"光强峰值 {m['peak']:.5g}"
+        if "loss" in m:
+            text = (f"损失 {m['loss']:.5g}    MSE {m['mse']:.5g}    RRMSD {m['rrmsd']:.5g}    "
+                    f"区域能量 {m['energy']:.2%}    全图能量 {m['total']:.2%}")
+        self.metrics.configure(text=text)
         for view,name in zip(self.views,["height_um",prefix+"phase_rad",prefix+"intensity"]):
             with Image.open(self.rootdir/(name+".png")) as im:
                 im.thumbnail((220,190))

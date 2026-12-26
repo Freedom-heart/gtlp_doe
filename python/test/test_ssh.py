@@ -132,3 +132,24 @@ class SSHTest(unittest.TestCase):
                 for array,score in ((initial,history[0]),(best,min(history))):
                     local,_ = objective(proc,array,planes,targets,[None]*3,False)
                     self.assertAlmostEqual(local,score,places=5)
+
+    @unittest.skipUnless(worker_available,'Linux worker and PyTorch required')
+    def test_remote_formula_and_live_phase(self):
+        from losses import Loss
+        proc = Ideal((256,256),1.)
+        image = np.array(Image.open(Path(__file__).with_name("result")/"optics/ring.png"),float)
+        targets = [image*.5/image.mean(),image[::-1]*.5/image.mean()]
+        planes = [Plane(650,1,None,100),Plane(450,2)]
+        cfg = Loss("自定义","rrmsd + (energy-goal)**2 + 0.1*mse",goal=.4)
+        frames = {}
+        def monitor(i,score,phase):
+            if phase is not None:
+                frames[i] = phase
+        with server() as (login,_):
+            best,scores,_ = remote_optimize(login,proc,np.full(proc.shape,np.pi),planes,targets,5,.02,
+                                        criterion=cfg,monitor=monitor,interval=2)
+        self.assertEqual(list(frames),[0,2,4,5])
+        self.assertEqual(frames[0].shape,(128,128))
+        self.assertFalse(np.array_equal(frames[0],frames[5]))
+        local,_ = objective(proc,best,planes,targets,[None]*2,False,cfg)
+        self.assertAlmostEqual(local,min(scores),places=5)

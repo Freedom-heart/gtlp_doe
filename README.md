@@ -15,7 +15,7 @@
 
 ![标定图案页面](examples/screenshots/pattern.png)
 
-[测量标定](examples/screenshots/calibration.png) · [0920 曲线复核](python/test/result/review.png) · [相位转换](examples/screenshots/conversion.png) · [加工与光场](examples/screenshots/simulation.png) · [三色点源](examples/screenshots/point.png) · [SSH 登录](examples/screenshots/ssh.png) · [可微优化 Notebook](python/test/optimize_gtlp.ipynb)
+[测量标定](examples/screenshots/calibration.png) · [0920 曲线复核](python/test/result/review.png) · [相位转换](examples/screenshots/conversion.png) · [加工与光场](examples/screenshots/simulation.png) · [目标与损失](examples/screenshots/loss.png) · [迭代监视](examples/screenshots/live.png) · [三色点源](examples/screenshots/point.png) · [SSH 登录](examples/screenshots/ssh.png) · [可微优化 Notebook](python/test/optimize_gtlp.ipynb)
 
 | 目录 | 内容 |
 | --- | --- |
@@ -122,7 +122,41 @@ GT 反查得到目标灰度后，LP 按二维空间频率施加有上限的逆 M
 4. 选择平面波，点「运行并保存」。程序按 `φ = 2π(n−1)h/λ` 计算未缠绕相位（h 和 λ 统一用 μm），以空气中单位振幅平面波照明。复场 `exp(iφ)` 零填充后按采样条件选择角谱法 ASM 或瑞利–索末菲卷积 RSC，裁回原网格，输出相对光强 `|U|²`。通过下拉框切换观测面。
 5. 保存的 `height_um.npy`、`01_phase_rad.npy`、`01_intensity.npy` 是数值阵列。PNG 按各图的最小和最大值分别显示，跨面比较亮度请用 NPY。`simulation.json` 记录尺寸、频带、波长、距离、折射率、方法和峰值等。每次选择新目录。
 
-**端到端优化**　勾选「优化曝光 BMP」，按观测面顺序追加目标强度图，每面一张。目标转灰度、缩放至 BMP 尺寸、均值归一为 0.5。以各面平均强度 MSE 为损失，Adam 从输入灰度开始，通过传播、相位、GT 和 LP 反传梯度。每轮用真实 8 位取整指令复算损失，含初始图在内择优保存 `optimized.bmp`。此时所有输出图对应最佳指令，`rounded_mse` 从第 0 步记录。默认 30 步、学习率 1 个灰度级。若还要看输入图的预测，先关闭优化单独运行一次。
+**端到端优化**　在「光学设置」勾选「优化曝光 BMP」，或直接选择「理想相位设计」。进入「目标与损失」，按观测面顺序追加目标图，每面一张。在「计算设备」选择本机或 SSH 后，点击「开始优化」。多面目标先分别计算损失，再取算术平均。直写模式从输入 BMP 开始更新连续曝光灰度，每一步都用取整后的 8 位指令复算，保留指定损失最低的图（含初始图）。纯模拟时无需准备目标图。
+
+#### 损失函数与能量
+
+![目标与损失](examples/screenshots/loss.png)
+
+| 选项 | 每个面的损失 | 适用情况 |
+| --- | --- | --- |
+| MSE（默认） | `mean((I - T)²)` | 关注强度绝对误差，保持原版计算方式 |
+| RRMSD | `‖I - T‖₂ / ‖T‖₂` | 按目标图二范数归一化，比较不同强度分布的相对误差 |
+| 目标区域能量 | `(energy - goal)**2` | 约束亮区能量，不单独约束亮区内部图形 |
+| 自定义 | 默认 `rrmsd + 0.5 * (energy - goal)**2` | 兼顾形状和区域能量，可自行调节权重 |
+
+I 为观测面预测强度，T 为缩放后的灰度目标。**目标均值**设置整张目标图的平均强度，按单位入射强度的百分比填写，默认 50%。**区域能量**设置亮区应接收的入射总能量比例，填 50 时公式中的 `goal` 为 0.5。两者可以分别设置。仅使用区域能量时，改变目标均值不改变掩膜。
+
+按实验 Notebook 的定义，亮区为 `T > mean(T)`，`energy` 为亮区光强总和除以输入像素数，`total` 为整个观测窗口光强总和除以输入像素数。分母对应单位振幅照明下的入射总能量。均匀图无法划分亮区，全黑图无法归一化。传播模型和有限窗口会影响这些数值，实际能量效率需测量验证。
+
+自定义公式支持 `mse`、`rrmsd`、`energy`、`total`、`goal`、数值、括号、加减乘、除以正常量和 `**2`。软件最小化公式值，不执行 Python 代码。以下公式可以直接粘贴：
+
+- `rrmsd + 2 * (energy - goal)**2` 增大亮区能量偏差的权重。
+- `mse + 0.1 * (1 - energy)` 在拟合强度时鼓励更多能量进入亮区。
+- `rrmsd + (total - goal)**2` 用目标比例约束整个观测窗口的能量。
+
+#### 实时监视与复核
+
+![迭代中的光场设计](examples/screenshots/live.png)
+
+每一步更新损失记录，橙点标出目前最低值。相位默认每 5 步采样一次，同时包含第 0 步和末步。设为 1 可逐步采样。拖动滑块回看，勾选「跟随最新」恢复同步。界面保留最多 160 张抽样缩略图，长任务自动稀疏保留。SSH 任务仅发送最长边不超过 192 像素的相位缩略图和损失值。
+
+预览统一显示 **650 nm 的 DOE 调制相位**，颜色范围固定为 0 至 2π。直写模式的相位来自当前 8 位曝光经过 LP 和 GT 正向计算后的高度。预览不含入射球面波相位。完成后「模拟结果」显示最佳设计，可逐面检查其他波长的相位、光强和能量。最终保存的各面相位 NPY 为全分辨率、未缠绕值。
+
+- `loss.csv` 记录每一步及历史最低损失。
+- `simulation.json` 中的 `optimization` 记录公式、目标均值、区域能量目标、最低损失、最佳步数和本机复算结果 `verified_loss`。每个面的 `mse`、`rrmsd`、`energy` 和 `total` 可用于比较不同损失。不同公式的损失值不能直接横向比较。
+- [结果界面](examples/screenshots/observation.png) · [三色、双平面实测标定测试](python/test/result/loss/metrics.csv)
+
 
 **接入 PyTorch**　桌面软件内置 CPU 伴随梯度，无需安装 PyTorch。自行训练时另装 PyTorch，打开 [可直接运行的多平面示例](python/test/optimize_gtlp.ipynb)。在 `python` 目录可以这样连接到已有训练循环。
 
@@ -145,7 +179,7 @@ loss.backward()
 
 ![点光源与三色设置](examples/screenshots/point.png)
 
-在「加工与光场」里，两种设计模式共用照明设置和目标图列表。**一组配置对应一张目标强度图，所有配置共同优化一张 DOE**。各面强度 MSE 等权平均。每张图单独转灰度、缩放、均值归一至 0.5。若原图尺寸不同，软件使用 Pillow Lanczos 缩放，和 Notebook 的 OpenCV Lanczos4 可能有细微差异。
+在「加工与光场」里，两种设计模式共用照明设置和目标图列表。**一组配置对应一张目标强度图，所有配置共同优化一张 DOE**。各面损失等权平均。每张图单独转灰度、缩放，均值默认为 0.5。若原图尺寸不同，软件使用 Pillow Lanczos 缩放，和 Notebook 的 OpenCV Lanczos4 可能有细微差异。
 
 | 模式 | 需要准备 | 优化变量和输出 |
 | --- | --- | --- |
@@ -165,10 +199,10 @@ loss.backward()
 ![远程 GPU 连接设置](examples/screenshots/ssh.png)
 
 1. **准备 Linux 实例。** 需要可以用密码登录并执行命令的 SSH 服务、可写的临时目录、Python 3.10 或更新版本、NumPy、SciPy 和带 CUDA 支持的 PyTorch。服务器需要能直接看到分配的 GPU。需要另行排队申请计算节点的平台，请先配置好可直连的计算环境。桌面端不会安装远端依赖。
-2. **选择远端优化。** 在理想设计模式，或勾选「优化曝光 BMP」后，展开「通过 SSH 使用 Linux 云服务器优化」。可分别填主机、端口和用户名，也可以粘贴 `ssh -p 2222 user@node@gpu.example.com`，点击「解析到下方」。程序按最后一个 @ 分隔主机，保留用户名中的 @。支持 `ssh user@host -p 2222` 和 `ssh -l user -p 2222 host`。仅解析连接字段，不执行粘贴的命令。不要把密码放进指令。
+2. **选择远端优化。** 在理想设计模式，或勾选「优化曝光 BMP」后，进入「计算设备」，勾选「通过 SSH 使用 Linux 云服务器优化」。可分别填主机、端口和用户名，也可以粘贴 `ssh -p 2222 user@node@gpu.example.com`，点击「解析到下方」。程序按最后一个 @ 分隔主机，保留用户名中的 @。支持 `ssh user@host -p 2222` 和 `ssh -l user -p 2222 host`。仅解析连接字段，不执行粘贴的命令。不要把密码放进指令。
 3. **核对主机身份。** 点击「获取并核对」，与云平台控制台或管理员独立提供的 SHA256 主机公钥指纹比对，匹配再确认。换地址或端口要重新核对。登录前软件再次校验密钥，指纹不符时不会发送密码。
 4. **测试计算。** 在密码框输入密码。Python 可填 `python3` 或服务器上环境的绝对路径，例如 `/opt/conda/bin/python`。设备默认 `cuda:0`，这是当前进程可见的第一个 GPU。点击「登录并测试计算」，核对返回的 PyTorch 版本、设备名和 FFT 反向传播结果。CUDA 不可用会报错。填 `cpu` 可明确选择远端 CPU 做小规模测试。
-5. **运行并保存。** 优化时通过一个 SSH 会话发送工作脚本、网格、初值和处理后的目标图数组。实测模式还发送 GT 参数和 LP 响应数组。原始 CSV、MAT、目标路径和密码不写进任务包。远端使用临时目录，桌面接收进度和最佳结果，随后在本机复算并保存。只有优化环节使用远端设备。保持窗口和网络连接，断线不支持续跑。停止后远端会在后续检查点检测断开。
+5. **开始优化。** 优化时通过一个 SSH 会话发送工作脚本、网格、初值和处理后的目标图数组。实测模式还发送 GT 参数和 LP 响应数组。原始 CSV、MAT、目标路径和密码不写进任务包。远端使用临时目录，桌面接收进度和最佳结果，随后在本机复算并保存。只有优化环节使用远端设备。保持窗口和网络连接，断线不支持续跑。停止后远端会在后续检查点检测断开。
 
 **可选的命令行验收**　在源码环境中从仓库根目录运行 [check_gpu.py](python/test/check_gpu.py)。它会提示核对主机指纹并隐藏输入密码，先做 FFT 和反向传播，再用 0920 实测标定、三组波长与传播距离、256 × 256 合成目标运行 3 次更新。回传后本机复算，检查误差是否下降、两端结果是否一致。需要两次 SSH 连接，脚本不保存密码。
 
@@ -241,6 +275,7 @@ python python/patterns.py outputs/half2 --line-um 0.5 --shortest-um 2
 python python/patterns.py outputs/custom-list --pixel-um 0.5 --periods 2 3 5 8 20
 python python/test/optics_demo.py outputs/optics
 python python/test/point_demo.py outputs/point
+python python/test/loss_demo.py outputs/loss
 python python/test/reproduce_0920.py
 python python/test/audit_0920.py
 python python/test/run_examples.py --raw
@@ -250,6 +285,21 @@ python -B -m unittest discover -s python/test -v
 </details>
 
 ## 4. 示例结果
+
+### 怎样在图形和能量之间选择
+
+用 0920 的 GT、LP 和 256 × 256 初始曝光 BMP，pitch 为 0.5 μm。三色点光源 d₁ 为 100 mm，d₂ 为 1、2 mm，按波长和距离组合成六个面。每一组使用相同的六张合成目标图，学习率 1，30 步，目标均值和区域能量均设为 50%。表中是最佳 8 位指令在六个面上的复算平均值。
+
+| 优化方式 | MSE | RRMSD | 亮区能量占入射能量 |
+| --- | ---: | ---: | ---: |
+| MSE | 0.6272 | 0.7084 | 21.69% |
+| RRMSD | 0.6597 | 0.6946 | 22.29% |
+| 目标区域能量 | 2.4156 | 1.4292 | 42.80% |
+| 默认自定义组合 | 0.6503 | 0.6945 | 23.91% |
+
+本例单独优化能量时更接近 50% 的亮区目标，图形误差也更大。关注图形时建议从 MSE 或 RRMSD 开始。结果由实测标定模型预测，未进行实体曝光和光场测量。
+
+[复现脚本](python/test/loss_demo.py) · [完整指标和四组损失曲线数据](python/test/result/loss)
 
 ### 三色点源与两平面
 

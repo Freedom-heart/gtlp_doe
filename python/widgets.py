@@ -132,14 +132,17 @@ class Page(tk.Frame):
             return
         self.busy = True
         self.status.set("正在处理，可切换到其他页面…")
-        self.bar.pack(before=self.actions, fill="x")
-        self.bar.start(12)
+        if not getattr(self,"determinate",False):
+            self.bar.pack(before=self.actions, fill="x")
+            self.bar.start(12)
         self.button.state(["disabled"])
         pool = ThreadPoolExecutor(max_workers=1)
         task = pool.submit(job)
         pool.shutdown(wait=False)
 
         def poll():
+            if hasattr(self,"update_progress"):
+                self.update_progress()
             if not task.done():
                 if getattr(self,"note",None) and self.note!=self.status.get():
                     self.status.set(self.note)

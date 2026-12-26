@@ -5,18 +5,21 @@
   ],
   "pitch_um": 0.5,
   "L_mm": 0.128,
-  "cutoff_um_inv": 0.5,
-  "gt_id": "591b53a380c576720183e24c0671cbcdf3f871391717bcecfebf6e7410120220",
   "planes": [
     {
       "nm": 650,
       "mm": 1,
+      "index": null,
+      "source_mm": null,
       "n": 1.6208673015650712,
       "method": "RSC",
       "peak": 2.8462590623680386
     }
   ],
-  "rounded_mse": [],
+  "device": "Local CPU",
+  "mode": "exposure",
+  "cutoff_um_inv": 0.5,
+  "gt_id": "591b53a380c576720183e24c0671cbcdf3f871391717bcecfebf6e7410120220",
   "input_bmp": "GT_LP.bmp",
   "pattern_id": "a69a30c74afcb696c93a6ed9e8e0bc502045998969a5306aa2a92f946848d5b5"
 }

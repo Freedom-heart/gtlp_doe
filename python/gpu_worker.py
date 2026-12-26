@@ -6,12 +6,16 @@ from pathlib import Path
 import numpy as np
 import torch
 from optics import Plane, Ideal
+from losses import Loss,sample_phase
 from torch_process import DirectWrite, Observation
 
 
 def solve(folder,device,report=None,cancel=None):
     job = json.loads((folder/"job.json").read_text(encoding="utf8"))
     planes = [Plane(**item) for item in job["planes"]]
+    criterion = Loss(**job.get("criterion",{}))
+    interval = job.get("preview_every",0)
+    scale = Plane(650,0,planes[0].index).scale
     pitch,steps = job["pitch"],job["steps"]
     gray = torch.nn.Parameter(torch.from_numpy(np.load(folder/"start.npy")).to(device,torch.float32))
     shape = tuple(gray.shape)
@@ -34,36 +38,41 @@ def solve(folder,device,report=None,cancel=None):
         view.source = view.source.to(dtype=torch.complex64,device=cache)
         view.H = view.H.to(dtype=torch.complex64,device=cache)
         target = torch.from_numpy(np.load(folder/f"t{i}.npy")).to(cache,torch.float32)
-        views.append((view,target))
+        mask = None
+        if "energy" in criterion.names:
+            mask = torch.from_numpy(np.load(folder/f"mask{i}.npy")).to(cache)
+        views.append((view,target,mask))
     adam = torch.optim.Adam([gray],lr=job["rate"],eps=1e-8 if ideal else 1e-12)
     best,minimum = None,float("inf")
-    def evaluate(x,backward):
+    def evaluate(x,backward,capture=False):
         with torch.set_grad_enabled(backward):
             height = height_of(x)
             leaf = height.detach().requires_grad_(backward)
             score = x.new_zeros(())
-            for view,target in views:
+            for view,target,mask in views:
                 if cancel and cancel():
                     raise InterruptedError("cancelled")
                 view.to(device)
-                loss = (view(leaf)-target.to(device)).square().mean()/len(views)
+                loss = criterion.tensor(view(leaf),target.to(device),
+                                        mask.to(device) if mask is not None else None)/len(views)
                 if backward:
                     loss.backward()
                 score += loss.detach()
                 view.to(cache)
             if backward:
                 height.backward(leaf.grad)
-        return score.item()
+        return score.item(),sample_phase(height,scale) if capture else None
     for i in range(steps+1):
         adam.zero_grad(set_to_none=True)
         candidate = gray.detach() if ideal else gray.detach().round()
-        score = evaluate(gray if ideal else candidate,ideal and i<steps)
+        capture = interval and (i%interval==0 or i==steps)
+        score,frame = evaluate(gray if ideal else candidate,ideal and i<steps,capture)
         if not np.isfinite(score):
             raise ValueError("non-finite loss")
         if score<minimum:
             minimum,best = score,candidate.clone()
         if report:
-            report(i,score)
+            report(i,score,frame)
         if i==steps:
             break
         if not ideal:
@@ -80,8 +89,12 @@ def solve(folder,device,report=None,cancel=None):
 if __name__=="__main__":
     def stopped():
         return bool(select.select([sys.stdin],[],[],0)[0])
-    def progress(i,value):
-        print("STEP",i,value,flush=True)
+    def progress(i,value,frame):
+        shape = frame.shape if frame is not None else (0,0)
+        print("STEP",i,value,*shape,flush=True)
+        if frame is not None:
+            sys.stdout.buffer.write(frame.tobytes())
+            sys.stdout.buffer.flush()
     result = solve(Path.cwd(),torch.device(sys.argv[1]),progress,stopped)
     print("RESULT",result.nbytes,flush=True)
     sys.stdout.buffer.write(result.tobytes())

@@ -14,4 +14,4 @@ if __name__ == "__main__":
          "--add-data", "../examples/0920/review.json;examples/0920",
          "--add-data", "../examples/patterns/0.5um/pattern.json;examples/patterns/0.5um",
          "--add-data", "optics.py;.", "--add-data", "torch_process.py;.",
-         "--add-data", "gpu_worker.py;.", "app.py"])
+         "--add-data", "gpu_worker.py;.", "--add-data", "losses.py;.", "app.py"])

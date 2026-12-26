@@ -37,6 +37,13 @@ GUIDE = """GTLP Studio 快速体验
 SSH 指令示例  ssh -p 2222 user@node@gpu.example.com
 解析后先核对主机指纹，再输入密码并测试计算。服务器需提供 Python、NumPy、SciPy 和 CUDA 版 PyTorch。
 
+优化与损失复核
+在「目标与损失」中设置 MSE、RRMSD、目标区域能量或自定义组合。默认 MSE，目标均值 50%。
+点击「开始优化」，可在「迭代监视」查看每步损失和 650 nm 相位缩略图。结果文件夹保存 loss.csv。
+loss-comparison 下提供同一组 0920 实测标定和六张合成目标图的测试指标和损失记录。
+复现时使用 04-optics 的曝光图和两份 MAT，pitch 填 0.5，L 留空。勾选优化曝光 BMP。
+按 05-point 的照明与组合设置添加 6 张目标，选 30 步、学习率 1、目标均值和区域能量各 50%。
+
 0920 实测复核
 test/result 包含 0.5 μm 实测曲线、点表、标定文件和软件截图。
 第 1 段信号弱，红叉表示未采用。查看 GT_compare.png 和 LP_compare.png 了解推荐依据。
@@ -69,3 +76,5 @@ if __name__ == "__main__":
         for f in sorted((data/"point").rglob("*")):
             if f.is_file():
                 out.write(f,"05-point/"+f.relative_to(data/"point").as_posix())
+        for f in sorted((data/"loss").glob("*.csv")):
+            out.write(f,"loss-comparison/"+f.name)
