@@ -60,6 +60,37 @@ class DesktopTest(unittest.TestCase):
             self.assertTrue(all(hasattr(v,"photo") for v in p.views))
             self.assertTrue((Path(folder)/"optimized.bmp").is_file())
 
+    @patch("app.messagebox.showinfo")
+    @patch("app.messagebox.showerror")
+    def test_ideal_point(self,error,info):
+        self.click_nav(3)
+        p = self.sim
+        p.ideal.set(True)
+        p.change_mode()
+        p.point_example()
+        p.product.set(True)
+        p.z.set("1 2")
+        p.size.set("64")
+        p.length.set("")
+        p.pitch.set("1")
+        p.steps.set("3")
+        p.remote.command.set("ssh -p 2222 name@node@gpu.example.com")
+        p.remote.parse()
+        self.assertEqual(p.remote.user.get(),"name@node")
+        target = Path(__file__).with_name("result")/"optics/ring.png"
+        p.paths.insert("end",(str(target)+"\n")*6)
+        with tempfile.TemporaryDirectory() as tmp:
+            p.out.set(tmp)
+            self.submit(p)
+            error.assert_not_called()
+            self.assertEqual(len(p.items),6)
+            phase = np.load(Path(tmp)/"phase_650nm.npy")
+            self.assertEqual(phase.shape,(64,64))
+            self.assertGreater(float(phase.std()),0.)
+            self.assertFalse((Path(tmp)/"optimized.bmp").exists())
+        p.ideal.set(False)
+        p.change_mode()
+
     def click_nav(self, index):
         self.app.nav[index].event_generate("<Button-1>", x=100, y=45)
         self.root.update()

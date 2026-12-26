@@ -29,6 +29,28 @@ class OpticsTests(unittest.TestCase):
     def loss(self,dose):
         return objective(self.proc,dose,self.planes,self.targets,self.ops)
 
+    def test_source_plan(self):
+        from optics import illumination,Ideal
+        shots = planes_for("650 520 450","1 2",None,"100",True)
+        self.assertEqual([(s.nm,s.source_mm,s.mm) for s in shots],
+                         [(w,100,z) for w in (650,520,450) for z in (1,2)])
+        p = planes_for("520 650","10",None,"80 90")[0]
+        self.assertEqual(p,Plane(520,10,None,80))
+        nx,ny = 32,25
+        x,y = np.meshgrid(np.linspace(-nx/2,nx/2,nx),np.linspace(-ny/2,ny/2,ny))
+        reference = np.exp(2j*np.pi*(np.sqrt(x*x+y*y+80000.**2)-80000.)/.520)
+        np.testing.assert_allclose(illumination((ny,nx),1,p),reference,atol=2e-10)
+        with self.assertRaises(ValueError):
+            planes_for("650","1",None,"0")
+        proc = Ideal(self.shape,1)
+        phase = self.dose/50
+        vector = np.sin(self.dose)
+        def loss(v):
+            return objective(proc,v,[p],[self.targets[0]],[None])
+        eps = 1.e-5
+        numerical = (loss(phase+eps*vector)[0]-loss(phase-eps*vector)[0])/(2*eps)
+        self.assertAlmostEqual(numerical,(loss(phase)[1]*vector).sum(),places=8)
+
     def test_height_and_units(self):
         dose = np.asarray(Image.open(HERE/"GT_LP.bmp"))
         h = Process(GT,LP,dose.shape,.5).height(dose)

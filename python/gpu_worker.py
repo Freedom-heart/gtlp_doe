@@ -1,0 +1,87 @@
+"""Headless solver shipped to a temporary SSH session. No GUI or credentials."""
+import json
+import sys
+import select
+from pathlib import Path
+import numpy as np
+import torch
+from optics import Plane, Ideal
+from torch_process import DirectWrite, Observation
+
+
+def solve(folder,device,report=None,cancel=None):
+    job = json.loads((folder/"job.json").read_text(encoding="utf8"))
+    planes = [Plane(**item) for item in job["planes"]]
+    pitch,steps = job["pitch"],job["steps"]
+    gray = torch.nn.Parameter(torch.from_numpy(np.load(folder/"start.npy")).to(device,torch.float32))
+    shape = tuple(gray.shape)
+    ideal = "gt" not in job
+    if ideal:
+        process = Ideal(shape,pitch,planes[0].index)
+        height_of = process.height
+    else:
+        process = DirectWrite.from_response(shape,pitch,job["gt"],np.load(folder/"response.npy"))
+        height_of = process.to(device)
+    # Cache kernels on host for long lists, keeping one optical graph at a time.
+    cache = device
+    if device.type=="cuda" and gray.numel()*len(planes)*44 > torch.cuda.mem_get_info(device)[0]*.45:
+        cache = torch.device("cpu")
+    views = []
+    for i,p in enumerate(planes):
+        if cancel and cancel():
+            raise InterruptedError("cancelled")
+        view = Observation(process,p)
+        view.source = view.source.to(dtype=torch.complex64,device=cache)
+        view.H = view.H.to(dtype=torch.complex64,device=cache)
+        target = torch.from_numpy(np.load(folder/f"t{i}.npy")).to(cache,torch.float32)
+        views.append((view,target))
+    adam = torch.optim.Adam([gray],lr=job["rate"],eps=1e-8 if ideal else 1e-12)
+    best,minimum = None,float("inf")
+    def evaluate(x,backward):
+        with torch.set_grad_enabled(backward):
+            height = height_of(x)
+            leaf = height.detach().requires_grad_(backward)
+            score = x.new_zeros(())
+            for view,target in views:
+                if cancel and cancel():
+                    raise InterruptedError("cancelled")
+                view.to(device)
+                loss = (view(leaf)-target.to(device)).square().mean()/len(views)
+                if backward:
+                    loss.backward()
+                score += loss.detach()
+                view.to(cache)
+            if backward:
+                height.backward(leaf.grad)
+        return score.item()
+    for i in range(steps+1):
+        adam.zero_grad(set_to_none=True)
+        candidate = gray.detach() if ideal else gray.detach().round()
+        score = evaluate(gray if ideal else candidate,ideal and i<steps)
+        if not np.isfinite(score):
+            raise ValueError("non-finite loss")
+        if score<minimum:
+            minimum,best = score,candidate.clone()
+        if report:
+            report(i,score)
+        if i==steps:
+            break
+        if not ideal:
+            evaluate(gray,True)
+        adam.step()
+        with torch.no_grad():
+            if ideal:
+                gray.remainder_(2*np.pi)
+            else:
+                gray.clamp_(0,255)
+    return best.cpu().numpy().astype("<f4" if ideal else "uint8")
+
+
+if __name__=="__main__":
+    def stopped():
+        return bool(select.select([sys.stdin],[],[],0)[0])
+    def progress(i,value):
+        print("STEP",i,value,flush=True)
+    result = solve(Path.cwd(),torch.device(sys.argv[1]),progress,stopped)
+    print("RESULT",result.nbytes,flush=True)
+    sys.stdout.buffer.write(result.tobytes())

@@ -2,30 +2,38 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
+import itertools
+from dataclasses import asdict
 import re
 import threading
 import tkinter as tk
 from tkinter import filedialog,ttk
 import numpy as np
 from PIL import Image,ImageTk,ImageOps
-from optics import Plane,Process,kernel,method,optimize,propagate
+from optics import Plane,Ideal,illumination,Process,kernel,method,optimize,propagate
+from ssh_ui import RemotePanel
 from widgets import Page,card,row,label,field,file_row,number,MUTED,TEAL
 
 
-def planes_for(waves,distances,index):
+def planes_for(waves,distances,index,sources=None,product=False):
     def parse(s):
         return [float(v) for v in re.split(r"[,，;；\s]+",s.strip())]
     try:
         w,z = parse(waves),parse(distances)
+        d = [None] if sources is None else parse(sources)
     except ValueError:
-        raise ValueError("波长、传播距离请填写数值，多个值用空格隔开。")
-    if len(w)==1:
-        w *= len(z)
-    if len(z)==1:
-        z *= len(w)
-    if len(w)!=len(z):
-        raise ValueError("请按顺序配对波长和距离，或只填写一个公共值。")
-    return [Plane(a,b,index) for a,b in zip(w,z)]
+        raise ValueError("波长和距离请填数值，多个值用空格隔开。")
+    if product:
+        return [Plane(a,b,index,c) for a,c,b in itertools.product(w,d,z)]
+    count = max(map(len,(w,d,z)))
+    if any(len(v) not in (1,count) for v in (w,d,z)):
+        raise ValueError("配对模式下各栏数量应相同，单值可共用。需要交叉组合时请选择全部组合。")
+    return [Plane(w[i%len(w)],z[i%len(z)],index,d[i%len(d)]) for i in range(count)]
+
+
+def describe(p):
+    source = "平面波" if p.source_mm is None else f"d₁ {p.source_mm:g} mm"
+    return f"{p.nm:g} nm · {source} · d₂ {p.mm:g} mm"
 
 
 def save_map(folder,name,data,colors):
@@ -37,12 +45,20 @@ def save_map(folder,name,data,colors):
     ImageOps.colorize(im,*colors).save(folder/(name+".png"))
 
 
-def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,rate=1.,cancel=None):
-    with Image.open(bmp) as im:
-        if im.format!="BMP" or im.mode!="L":
-            raise ValueError("请选择 8 位灰度曝光 BMP，不能使用彩色预览图。")
-        dose = np.asarray(im)
-    rows,cols = dose.shape
+def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,rate=1.,cancel=None,
+             ideal_size=None,login=None,progress=None):
+    ideal = ideal_size is not None
+    if ideal:
+        if not steps or not 2<=ideal_size<=16000:
+            raise ValueError("理想设计需要目标图和 2～16000 的网格边长。")
+        rows = cols = ideal_size
+        dose = None
+    else:
+        with Image.open(bmp) as im:
+            if im.format!="BMP" or im.mode!="L":
+                raise ValueError("请选择 8 位灰度曝光 BMP，不能使用彩色预览图。")
+            dose = np.asarray(im)
+        rows,cols = dose.shape
     if length is not None:
         derived = length*1000/cols
         if pitch is not None and not np.isclose(derived,pitch):
@@ -50,12 +66,15 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
         pitch = derived
     if pitch is None or not planes:
         raise ValueError("请填写 pitch 或 L，并指定观测面。")
-    proc = Process(gt,lp,dose.shape,pitch)
+    proc = Ideal((rows,cols),pitch,planes[0].index) if ideal else Process(gt,lp,dose.shape,pitch)
+    device = "Local CPU"
     root = Path(folder)
     if (root/"simulation.json").exists():
         raise FileExistsError("已有同名模拟结果，请选择新文件夹。")
     history = []
     if steps:
+        if steps<1 or not np.isfinite(rate) or rate<=0:
+            raise ValueError("优化迭代次数和学习率必须为正。")
         if len(targets)!=len(planes):
             raise ValueError("按观测面顺序逐行填写目标图片路径，每面一张。")
         images = []
@@ -65,12 +84,22 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             if not target.any():
                 raise ValueError("目标图不能全黑。")
             images.append(target*(.5/target.mean()))
-        dose,history = optimize(proc,dose,planes,images,steps,rate,cancel)
+        if ideal:
+            dose = np.full((rows,cols),np.pi)
+        if login:
+            from remote import remote_optimize
+            dose,history,device = remote_optimize(login,proc,dose,planes,images,steps,rate,cancel,progress)
+        else:
+            dose,history = optimize(proc,dose,planes,images,steps,rate,cancel,progress)
     height = proc.height(dose)
     root.mkdir(exist_ok=True,parents=True)
     metadata = dict(shape=list(dose.shape),pitch_um=pitch,L_mm=cols*pitch/1000,
-                    cutoff_um_inv=proc.cutoff,gt_id=proc.gt.gt_id,planes=[],rounded_mse=history,
-                    input_bmp=Path(bmp).name,pattern_id=proc.gt.pattern_id)
+                    planes=[],device=device,mode="ideal" if ideal else "exposure")
+    if ideal:
+        metadata.update(reference_nm=650,phase_mse=history)
+    else:
+        metadata.update(cutoff_um_inv=proc.cutoff,gt_id=proc.gt.gt_id,rounded_mse=history,
+                        input_bmp=Path(bmp).name,pattern_id=proc.gt.pattern_id)
     if steps:
         metadata["optimization"] = dict(steps=steps,learning_rate=rate,
             targets=[Path(t).name for t in targets],target_mean=.5,
@@ -78,21 +107,32 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
     previews = []
     with TemporaryDirectory(dir=root) as tmp:
         dest = Path(tmp)
-        if steps:
+        if ideal:
+            np.save(dest/"phase_650nm.npy",dose)
+        elif steps:
             Image.fromarray(dose).save(dest/"optimized.bmp")
         save_map(dest,"height_um",height,("#102441","#50e6cc"))
         for i,p in enumerate(planes,1):
             if cancel and cancel.is_set():
                 raise ValueError("已停止模拟。")
             phase = height*p.scale
-            u = propagate(np.exp(1j*phase),kernel(dose.shape,pitch,p))
+            if progress:
+                progress(f"正在复算观测面 {i}/{len(planes)} · {describe(p)}")
+            u = propagate(illumination(dose.shape,pitch,p)*np.exp(1j*phase),kernel(dose.shape,pitch,p))
             intensity = abs(u)**2
             prefix = f"{i:02d}_"
             save_map(dest,prefix+"phase_rad",phase,("#271649","#ffcf71"))
             save_map(dest,prefix+"intensity",intensity,("black","white"))
-            metadata["planes"].append(dict(nm=p.nm,mm=p.mm,n=p.n,method=method(dose.shape,pitch,p),
-                                            peak=float(intensity.max())))
-            previews.append((f"{i} · {p.nm:g} nm / {p.mm:g} mm · "+method(dose.shape,pitch,p),prefix))
+            metrics = dict(**asdict(p),n=p.n,method=method(dose.shape,pitch,p),peak=float(intensity.max()))
+            if steps:
+                target = images[i-1]
+                mse = float(np.mean((intensity-target)**2))
+                metrics.update(target=Path(targets[i-1]).name,mse=mse,
+                               rrmsd=float(np.sqrt(mse/np.mean(target**2))))
+            metadata["planes"].append(metrics)
+            previews.append((f"{i} · {describe(p)} · "+metrics["method"],prefix))
+        if steps:
+            metadata["optimization"]["verified_mse"] = float(np.mean([m["mse"] for m in metadata["planes"]]))
         (dest/"simulation.json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
         files = list(dest.iterdir())
         if any((root/path.name).exists() for path in files):
@@ -101,18 +141,34 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             path.rename(root/path.name)
     summary = f"{cols} × {rows} px   ·   高度 {height.min():.4g}～{height.max():.4g} μm   ·   L = {cols*pitch/1000:g} mm"
     if history:
-        summary += f"   ·   8 位 MSE {history[0]:.5g} → {min(history):.5g}"
+        title = "相位设计" if ideal else "8 位曝光"
+        summary += f"   ·   {title} MSE {history[0]:.5g} → {metadata['optimization']['verified_mse']:.5g}"
     return root,previews,summary
 
 
 class SimulationPage(Page):
     def __init__(self,parent):
-        super().__init__(parent,"加工与光场","从曝光灰度预测 DOE 高度、相位和传播光强。默认单位振幅平面波，零填充，自动选择 ASM / RSC。")
+        super().__init__(parent,"加工与光场","从曝光灰度预测 DOE 高度、相位和传播光强。支持多波长、多平面联合优化，或直接设计 650 nm 基准相位。")
         self.bmp,self.gt,self.lp,self.out = [tk.StringVar() for _ in range(4)]
-        box = card(self,"加工输入")
+        self.ideal = tk.BooleanVar()
+        self.size = tk.StringVar(value="3000")
+        line = row(self)
+        ttk.Radiobutton(line,text="实测 GT / LP 直写",variable=self.ideal,value=False,command=self.change_mode).pack(side="left")
+        ttk.Radiobutton(line,text="理想相位设计",variable=self.ideal,value=True,command=self.change_mode).pack(side="left",padx=16)
+        self.inputs = box = card(self,"加工输入")
+        self.source = tk.StringVar(value="平面波")
+        self.d1 = tk.StringVar(value="100")
+        self.product = tk.BooleanVar()
+        self.grid_size = row(box)
+        field(self.grid_size,"正方形边长 N",self.size,8)
+        label(self.grid_size,"从 π 开始，保存 phase_650nm.npy，可交给第三页转换。",12,MUTED).pack(side="left")
+        self.grid_size.pack_forget()
+        self.file_rows = []
+
         for name,var,kind in [("曝光 BMP",self.bmp,"*.bmp"),("GT 模型",self.gt,"*.mat"),
                               ("LP 模型",self.lp,"*.mat"),("输出文件夹",self.out,"folder")]:
             file_row(box,name,var,kind)
+            self.file_rows.append(box.winfo_children()[-1])
         box = card(self,"观测面")
         self.pitch,self.length,self.wave,self.z,self.n = [tk.StringVar(value=v) for v in (".5","","650","10","")]
         line = row(box)
@@ -121,22 +177,39 @@ class SimulationPage(Page):
         field(line,"折射率 n",self.n,6)
         label(line,"n 留空使用材料色散",12,MUTED).pack(side="left")
         line = row(box)
+        ttk.Combobox(line,textvariable=self.source,values=["平面波","球面波点光源"],state="readonly",width=12).pack(side="left",padx=(0,10))
+        self.d1entry = field(line,"光源 → DOE  d₁ (mm)",self.d1,17)
+        self.source.trace_add("write",self.show_source)
+        self.show_source()
+        ttk.Button(line,text="三色点源示例",command=self.point_example).pack(side="left")
+        line = row(box)
         field(line,"波长 (nm)",self.wave,18)
-        field(line,"距离 z (mm)",self.z,20)
-        label(box,"pitch 和 L 可任选一项。多个波长和距离用空格分隔，按顺序配对，单值共用。",12,MUTED).pack(anchor="w")
+        field(line,"DOE → 屏  d₂ (mm)",self.z,18)
+        line = row(box)
+        ttk.Checkbutton(line,text="全部组合",variable=self.product).pack(side="left")
+        label(line,"  默认逐项配对，单值共用。多值用空格分隔。pitch 和 L 可任选一项。",12,MUTED).pack(side="left")
+        self.plan = label(box,size=12,color=TEAL,justify="left",wraplength=735)
+        self.plan.pack(anchor="w")
+        for v in (self.source,self.wave,self.z,self.d1,self.product):
+            v.trace_add("write",self.recipe)
+        self.recipe()
         self.inverse = tk.BooleanVar()
         self.steps,self.rate = tk.StringVar(value="30"),tk.StringVar(value="1")
         line = row(self)
-        ttk.Checkbutton(line,text="优化曝光 BMP",variable=self.inverse,command=self.toggle).pack(side="left")
+        self.check = ttk.Checkbutton(line,text="优化曝光 BMP",variable=self.inverse,command=self.toggle)
+        self.check.pack(side="left")
+        self.checkline = line
         label(line,"  关闭时只模拟输入；开启后保留实测模型下 MSE 最低的 8 位曝光图。",12,MUTED).pack(side="left")
         self.options = tk.Frame(self,bg=self["bg"])
         line = row(self.options)
         field(line,"迭代次数",self.steps,6)
-        field(line,"学习率（灰度级）",self.rate,6)
+        field(line,"学习率",self.rate,6)
         ttk.Button(line,text="追加目标图",command=self.add).pack(side="left")
         label(line,"  按观测面顺序，每行一路径",12,MUTED).pack(side="left")
         self.paths = tk.Text(self.options,height=3,width=42,wrap="none")
         self.paths.pack(fill="x")
+        self.remote = RemotePanel(self.options)
+        self.note = None
         self.footer("运行并保存","建议先用小图验证。大尺寸优化需要较多内存和时间。")
         self.cancel = threading.Event()
         ttk.Button(self.actions,text="停止",command=self.cancel.set).pack(side="right")
@@ -154,6 +227,50 @@ class SimulationPage(Page):
             im.pack()
             self.views.append(im)
 
+    def change_mode(self):
+        if self.ideal.get():
+            for r in self.file_rows[:3]:
+                r.pack_forget()
+            self.grid_size.pack(before=self.file_rows[-1],fill="x")
+            self.checkline.pack_forget()
+            self.inverse.set(True)
+            self.rate.set("0.02")
+        else:
+            self.grid_size.pack_forget()
+            for r in self.file_rows[:3]:
+                r.pack(before=self.file_rows[-1],fill="x",pady=4)
+            self.checkline.pack(before=self.options if self.options.winfo_manager() else self.actions,fill="x")
+            self.inverse.set(False)
+            self.rate.set("1")
+        self.toggle()
+
+    def show_source(self,*_):
+        self.d1entry.configure(state="disabled" if self.source.get()=="平面波" else "normal")
+
+    def point_example(self):
+        if self.ideal.get():
+            self.size.set("3000")
+            self.pitch.set("1")
+            self.length.set("3")
+        self.source.set("球面波点光源")
+        self.wave.set("650 520 450")
+        self.d1.set("100")
+        self.z.set("100")
+        self.n.set("")
+        self.product.set(False)
+
+    def planes(self,index=None):
+        return planes_for(self.wave.get(),self.z.get(),index,
+                          self.d1.get() if self.source.get()!="平面波" else None,self.product.get())
+
+    def recipe(self,*_):
+        try:
+            shots = self.planes()
+            text = "    ".join(f"{i} · {describe(p)}" for i,p in enumerate(shots,1))
+            self.plan.configure(text=f"共 {len(shots)} 面    "+text)
+        except ValueError as exc:
+            self.plan.configure(text=str(exc))
+
     def toggle(self):
         if self.inverse.get():
             self.options.pack(before=self.actions,fill="x")
@@ -161,15 +278,18 @@ class SimulationPage(Page):
             self.options.pack_forget()
 
     def add(self):
-        path = filedialog.askopenfilename(filetypes=[("目标光强","*.png *.jpg *.bmp *.tif *.tiff")])
-        if path:
+        paths = filedialog.askopenfilenames(filetypes=[("目标光强","*.png *.jpg *.bmp *.tif *.tiff")])
+        for path in paths:
             self.paths.insert("end",path+"\n")
 
     def prepare(self):
         inputs = [v.get().strip() for v in (self.bmp,self.gt,self.lp,self.out)]
-        if not all(inputs):
+        ideal = self.ideal.get()
+        if ideal and not inputs[-1]:
+            raise ValueError("请选择输出目录。")
+        if not ideal and not all(inputs):
             raise ValueError("请完整选择曝光 BMP、GT、LP 和输出目录。")
-        planes = planes_for(self.wave.get(),self.z.get(),number(self.n,"折射率",True))
+        planes = self.planes(number(self.n,"折射率",True))
         pitch,length = number(self.pitch,"pitch",True),number(self.length,"L",True)
         steps,rate = 0,1.
         if self.inverse.get():
@@ -178,7 +298,11 @@ class SimulationPage(Page):
             steps,rate = int(self.steps.get()),number(self.rate,"学习率")
         paths = [t.strip() for t in self.paths.get("1.0","end").splitlines() if t.strip()]
         self.cancel.clear()
-        return lambda:simulate(*inputs,planes,pitch,length,paths,steps,rate,self.cancel)
+        size = int(self.size.get()) if ideal else None
+        login = self.remote.login() if steps and self.remote.enabled.get() else None
+        self.note = ""
+        return lambda:simulate(*inputs,planes,pitch,length,paths,steps,rate,self.cancel,size,login,
+                               lambda text:setattr(self,"note",text))
 
     def finished(self,result):
         self.rootdir,self.items,summary = result

@@ -2,7 +2,7 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from optics import Process, kernel
+from optics import Process, kernel, illumination
 
 
 class DirectWrite(nn.Module):
@@ -11,11 +11,23 @@ class DirectWrite(nn.Module):
         super().__init__()
         process = Process(gt_file,lp_file,shape,pitch_um)
         gt = process.gt
-        self.shape,self.pitch = process.shape,pitch_um
-        self.kind,self.maximum = gt.forward_kind,gt.max_depth_um
-        self.lo,self.hi = map(float,gt.dose_limits)
-        self.register_buffer("coeff",torch.tensor(gt.forward_coeff))
-        self.register_buffer("mtf",torch.from_numpy(process.response))
+        self.configure(process.shape,pitch_um,gt.forward_kind,gt.max_depth_um,
+                       gt.dose_limits,gt.forward_coeff,process.response)
+
+    @classmethod
+    def from_response(cls,shape,pitch,model,response):
+        layer = cls.__new__(cls)
+        nn.Module.__init__(layer)
+        layer.configure(shape,pitch,model["kind"],model["maximum"],model["limits"],
+                        model["coeff"],response)
+        return layer
+
+    def configure(self,shape,pitch,kind,maximum,limits,coeff,response):
+        self.shape,self.pitch = tuple(shape),pitch
+        self.kind,self.maximum = kind,maximum
+        self.lo,self.hi = map(float,limits)
+        self.register_buffer("coeff",torch.tensor(coeff,dtype=torch.float64))
+        self.register_buffer("mtf",torch.from_numpy(response))
 
     def forward(self,dose):
         if tuple(dose.shape[-2:])!=self.shape or not dose.is_floating_point():
@@ -44,6 +56,7 @@ class Observation(nn.Module):
         super().__init__()
         self.scale = plane.scale
         self.shape = process.shape
+        self.register_buffer("source",torch.as_tensor(illumination(process.shape,process.pitch,plane)))
         self.register_buffer("H",torch.from_numpy(kernel(process.shape,process.pitch,plane)))
 
     def forward(self,height):
@@ -51,6 +64,7 @@ class Observation(nn.Module):
             raise ValueError("高度图尺寸与传播核不符。")
         y,x = [(n+1)//2 for n in self.shape]
         field = torch.exp(1j*self.scale*height)
+        field = field*self.source.to(field)
         spectrum = torch.fft.fft2(F.pad(field,(x,x,y,y)))
         out = torch.fft.ifft2(spectrum*self.H.to(field))
         return out[...,y:-y,x:-x].abs().square()

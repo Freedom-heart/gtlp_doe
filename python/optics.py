@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy import fft
 from scipy.special import expit
-from converter import GTModel, load_lp
+
 
 
 @dataclass(frozen=True)
@@ -11,10 +11,13 @@ class Plane:
     nm: float
     mm: float
     index: float = None
+    source_mm: float = None
 
     def __post_init__(self):
         if not np.isfinite([self.nm,self.mm]).all() or self.nm<=0:
             raise ValueError("波长须为正，传播距离须为有限值。")
+        if self.source_mm is not None and (not np.isfinite(self.source_mm) or self.source_mm<=0):
+            raise ValueError("点光源到 DOE 的距离 d₁ 须为正。")
         if not np.isfinite(self.n) or self.n<=1:
             raise ValueError("折射率须大于 1，请检查波长或手动输入折射率。")
 
@@ -26,6 +29,30 @@ class Plane:
     @property
     def scale(self):
         return 2*np.pi*(self.n-1)*1000/self.nm
+
+
+def illumination(shape,pitch,plane):
+    """Unit amplitude, endpoint-inclusive coordinates as in the point-source notebook."""
+    if plane.source_mm is None:
+        return 1.
+    y,x = (np.linspace(-n*pitch/2,n*pitch/2,n)**2 for n in shape)
+    z = plane.source_mm*1000
+    # Remove constant piston. Rationalization avoids loss of precision at large d1.
+    rr = y[:,None]+x
+    opd = rr/(np.sqrt(rr+z*z)+z)
+    return np.exp((2j*np.pi*1000/plane.nm)*opd)
+
+
+class Ideal:
+    """One shared 650 nm phase map, converted into equivalent relief."""
+    def __init__(self,shape,pitch,index=None):
+        if not np.isfinite(pitch) or pitch<=0:
+            raise ValueError("曝光 pitch 必须为正。")
+        self.shape,self.pitch = tuple(shape),pitch
+        self.base = Plane(650,0,index).scale
+
+    def height(self,phase):
+        return phase/self.base
 
 
 def method(shape,pitch,plane):
@@ -83,6 +110,7 @@ class Process:
         if not np.isfinite(pitch) or pitch<=0:
             raise ValueError("曝光 pitch 必须为正。")
         self.shape,self.pitch = tuple(shape),pitch
+        from converter import GTModel, load_lp
         self.gt = g = GTModel(gt_file)
         lp = load_lp(lp_file)
         if lp.gt_id and lp.gt_id!=g.gt_id:
@@ -126,15 +154,22 @@ def objective(process,dose,planes,targets,operators,gradient=True):
     """Mean intensity MSE and exact adjoint gradient w.r.t. continuous gray levels."""
     if not planes or len(planes)!=len(targets) or len(operators)!=len(planes):
         raise ValueError("每个观测面需提供一张目标强度图。")
-    x = process.filter(dose)
-    depth = process.gt.dose_to_depth(x)
-    height = process.gt.max_depth_um-depth
+    if isinstance(process,Ideal):
+        height = process.height(dose)
+    else:
+        x = process.filter(dose)
+        depth = process.gt.dose_to_depth(x)
+        height = process.gt.max_depth_um-depth
     if gradient:
         grad = np.zeros_like(height)
     loss = 0.
     for plane,target,saved in zip(planes,targets,operators):
-        H = saved if saved is not None else kernel(process.shape,process.pitch,plane)
-        field = np.exp(1j*height*plane.scale)
+        if isinstance(saved,tuple):
+            H,source = saved
+        else:
+            H = saved if saved is not None else kernel(process.shape,process.pitch,plane)
+            source = illumination(process.shape,process.pitch,plane)
+        field = source*np.exp(1j*height*plane.scale)
         out = propagate(field,H)
         error = abs(out)**2-target
         loss += np.mean(error**2)
@@ -146,31 +181,45 @@ def objective(process,dose,planes,targets,operators,gradient=True):
             del back
     if not np.isfinite(loss):
         raise ValueError("光强计算溢出，请核对输入。")
-    derivative = -process.filter(grad*process.slope(x,depth))/len(planes) if gradient else None
+    derivative = None
+    if gradient:
+        if isinstance(process,Ideal):
+            derivative = grad/(process.base*len(planes))
+        else:
+            derivative = -process.filter(grad*process.slope(x,depth))/len(planes)
     return loss/len(planes),derivative
 
 
-def optimize(process,initial,planes,targets,steps,rate,cancel=None):
+def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None):
     """Projected Adam. Compare actual rounded exposures, including the initial BMP."""
     if steps<1 or not np.isfinite(rate) or rate<=0:
         raise ValueError("优化迭代次数和学习率必须为正。")
     dose = initial.astype(float)
     cache = dose.size*len(planes)<=2_000_000
-    ops = [kernel(dose.shape,process.pitch,p) if cache else None for p in planes]
+    ideal = isinstance(process,Ideal)
+    ops = [(kernel(dose.shape,process.pitch,p),illumination(dose.shape,process.pitch,p))
+           if cache else None for p in planes]
+    eps = 1e-8 if ideal else 1e-12
     m,v,best_loss = 0.,0.,np.inf
     history = []
     for i in range(steps+1):
         if cancel and cancel.is_set():
             raise ValueError("已停止优化。")
-        pixels = np.rint(dose).astype(np.uint8)
-        score,_ = objective(process,pixels,planes,targets,ops,False)
+        pixels = dose.copy() if ideal else np.rint(dose).astype(np.uint8)
+        score,grad = objective(process,pixels,planes,targets,ops,ideal and i<steps)
         history.append(float(score))
         if score<best_loss:
             best,best_loss = pixels,score
+        if progress:
+            progress(f"迭代 {i}/{steps}    MSE {score:.6g}    最佳 {best_loss:.6g}")
         if i==steps:
             break
-        _,grad = objective(process,dose,planes,targets,ops)
+        if not ideal:
+            _,grad = objective(process,dose,planes,targets,ops)
         m,v = .9*m+.1*grad,.999*v+.001*grad**2
-        dose -= rate*(m/(1-.9**(i+1)))/(np.sqrt(v/(1-.999**(i+1)))+1e-12)
-        np.clip(dose,0,255,out=dose)
+        dose -= rate*(m/(1-.9**(i+1)))/(np.sqrt(v/(1-.999**(i+1)))+eps)
+        if ideal:
+            np.remainder(dose,2*np.pi,out=dose)
+        else:
+            np.clip(dose,0,255,out=dose)
     return best,history

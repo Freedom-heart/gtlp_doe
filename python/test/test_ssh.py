@@ -1,0 +1,134 @@
+"""Loopback password SSH server. Runs only the application's fixed worker."""
+from pathlib import Path
+from contextlib import contextmanager
+from dataclasses import replace
+import socket
+import subprocess
+import importlib.util
+import secrets
+import sys
+import threading
+import unittest
+import os
+
+import numpy as np
+from PIL import Image
+import paramiko
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from remote import Login,key_id,connect,exchange,parse_ssh,remote_optimize,_BOOT
+from optics import Plane,Process,Ideal,objective
+import shlex
+
+
+@contextmanager
+def server():
+    key = paramiko.RSAKey.generate(2048)
+    pw = secrets.token_hex(16)
+    authenticated = []
+    class Server(paramiko.ServerInterface):
+        def check_auth_password(self,user,password):
+            authenticated.append(user)
+            if user=="name@node" and password==pw:
+                return paramiko.AUTH_SUCCESSFUL
+            return paramiko.AUTH_FAILED
+
+        def check_channel_request(self,kind,chanid):
+            return paramiko.OPEN_SUCCEEDED if kind=="session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+
+        def check_channel_exec_request(self,channel,command):
+            argv = shlex.split(command.decode())
+            if (argv[:4]!=[sys.executable,"-u","-c",_BOOT] or
+                    len(argv)!=6 or not argv[5].isdigit() or argv[4] not in ("cpu","cuda:999")):
+                return False
+            self.argv = argv
+            self.ready.set()
+            return True
+
+    def serve():
+        conn,_ = sock.accept()
+        handler = Server()
+        handler.ready = threading.Event()
+        with paramiko.Transport(conn) as tr:
+            tr.add_server_key(key)
+            tr.start_server(server=handler)
+            ch = tr.accept(10)
+            if not ch or not handler.ready.wait(5):
+                return
+            env = dict(os.environ,OMP_NUM_THREADS="1",OPENBLAS_NUM_THREADS="1")
+            with subprocess.Popen(handler.argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE,env=env) as p:
+                line = p.stdout.readline()
+                if line:
+                    ch.sendall(line)
+                    size = int(handler.argv[-1])
+                    while size:
+                        b = ch.recv(min(65536,size))
+                        if not b:
+                            break
+                        p.stdin.write(b)
+                        size -= len(b)
+                    p.stdin.flush()
+                    ch.sendall(p.stdout.read())
+                error = p.stderr.read()
+                if error:
+                    ch.sendall_stderr(error)
+                ch.send_exit_status(p.wait())
+                ch.shutdown_write()
+                ch.recv(1)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1",0))
+        sock.listen()
+        t = threading.Thread(target=serve,daemon=True)
+        t.start()
+        try:
+            yield Login("127.0.0.1",sock.getsockname()[1],"name@node",pw,key_id(key),sys.executable,"cpu"),authenticated
+        finally:
+            t.join(12)
+
+
+worker_available = sys.platform.startswith("linux") and importlib.util.find_spec("torch") is not None
+
+
+class SSHTest(unittest.TestCase):
+    def test_parse(self):
+        self.assertEqual(parse_ssh("ssh name@node@example.com -p 2222"),Login("example.com",2222,"name@node"))
+        self.assertEqual(parse_ssh("ssh -p2222 -l me example.com"),Login("example.com",2222,"me"))
+        with self.assertRaises(ValueError):
+            parse_ssh("ssh me@example.com && command")
+
+    def test_key_before_password(self):
+        with server() as (login,log):
+            self.assertEqual(connect(login,True),login.fingerprint)
+            self.assertFalse(log)
+        with server() as (login,log):
+            with self.assertRaises(ValueError):
+                connect(replace(login,fingerprint="wrong"))
+            self.assertFalse(log)
+        with server() as (login,log):
+            with self.assertRaises(paramiko.AuthenticationException):
+                connect(replace(login,password="wrong"))
+
+    @unittest.skipUnless(worker_available,'Linux worker and PyTorch required')
+    def test_no_silent_fallback(self):
+        with server() as (login,log):
+            with self.assertRaisesRegex(RuntimeError,"CUDA unavailable"):
+                exchange(replace(login,device="cuda:999"))
+
+    @unittest.skipUnless(worker_available,'Linux worker and PyTorch required')
+    def test_round_trip(self):
+        with server() as (login,log):
+            self.assertIn("CPU",exchange(login))
+        data = Path(__file__).with_name("result")
+        dose = np.array(Image.open(data/"GT_LP.bmp"))
+        planes = [Plane(650,1,None,100),Plane(520,1.5,None,80),Plane(450,2)]
+        ring = np.array(Image.open(data/"optics/ring.png")).astype(float)
+        targets = [np.roll(ring*.5/ring.mean(),i*10,0) for i in range(3)]
+        for proc,initial,rate in [(Process(data/"GT.mat",data/"LP.mat",dose.shape,.5),dose,1.),
+                                  (Ideal(dose.shape,1.),np.full(dose.shape,np.pi),.02)]:
+            with server() as (login,log):
+                best,history,info = remote_optimize(login,proc,initial,planes,targets,4,rate)
+                self.assertEqual(log,["name@node"])
+                self.assertLess(min(history),history[0])
+                for array,score in ((initial,history[0]),(best,min(history))):
+                    local,_ = objective(proc,array,planes,targets,[None]*3,False)
+                    self.assertAlmostEqual(local,score,places=5)

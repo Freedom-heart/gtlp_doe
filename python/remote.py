@@ -1,0 +1,218 @@
+"""SSH password login with pinned server key and a single, temporary exec session."""
+import base64
+from dataclasses import dataclass,field,asdict
+import hashlib
+import json
+from pathlib import Path
+import re
+import shlex
+import socket
+import tempfile
+import threading
+import zipfile
+
+import numpy as np
+import paramiko
+from optics import Ideal
+
+
+@dataclass(frozen=True)
+class Login:
+    host: str
+    port: int
+    user: str
+    password: str = field(default="",repr=False)
+    fingerprint: str = ""
+    python: str = "python3"
+    device: str = "cuda:0"
+
+    def __post_init__(self):
+        if (not self.host or not self.user or not 1<=self.port<=65535 or
+                any(c.isspace() for c in self.host+self.user)):
+            raise ValueError("请检查主机名、端口和用户名。")
+        if not re.fullmatch(r"(?:/[\w.\-+]+/|/)?(?:[\w.\-+]+/)*python[\d.]*",self.python):
+            raise ValueError("请填 python3 或 Linux 上 Python 解释器的绝对路径。")
+        if not re.fullmatch("cpu|cuda:[0-9]+",self.device):
+            raise ValueError("设备请填 cuda:0、cuda:1 或 cpu。")
+
+
+def parse_ssh(text):
+    """Parse connection details only. Never pass a pasted command to a shell."""
+    args = shlex.split(text)
+    if not args or args.pop(0)!="ssh":
+        raise ValueError("格式示例  ssh -p 2222 用户名@主机")
+    user,host,port = "","",22
+    while args:
+        arg = args.pop(0)
+        if arg in ("-p","-l") and args:
+            value = args.pop(0)
+            if arg=="-l":
+                user = value
+            else:
+                port = int(value)
+        elif arg.startswith("-p") and arg[2:].isdigit():
+            port = int(arg[2:])
+        elif arg.startswith("-") or host:
+            raise ValueError("仅支持 ssh、-p、-l 和 用户名@主机，请移除其他参数。")
+        else:
+            host = arg
+    if "@" in host:
+        user,host = host.rsplit("@",1)
+    return Login(host.strip("[]"),port,user)
+
+
+def key_id(key):
+    return "SHA256:"+base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip("=")
+
+
+def connect(login,inspect=False):
+    sock = socket.create_connection((login.host,login.port),timeout=12)
+    tr = paramiko.Transport(sock)
+    try:
+        tr.start_client(timeout=15)
+        fingerprint = key_id(tr.get_remote_server_key())
+        if inspect:
+            tr.close()
+            return fingerprint
+        if fingerprint!=login.fingerprint.strip():
+            raise ValueError("SSH 主机指纹不匹配，未发送密码。请先独立核对服务器公钥指纹。")
+        if not login.password:
+            raise ValueError("请输入 SSH 密码。")
+        tr.auth_timeout = 20
+        tr.auth_password(login.user,login.password)
+        if not tr.is_authenticated():
+            raise ValueError("登录需要额外验证，当前只支持 SSH 密码认证。")
+        tr.set_keepalive(15)
+        return tr
+    except Exception:
+        tr.close()
+        raise
+
+
+# stdin contains only the length-bounded job archive. stdout is a progress stream
+# followed by one fixed-shape array. No shell interpolation of host/user/password.
+_BOOT = """
+import os,sys,tempfile,zipfile,runpy
+import torch,numpy,scipy
+device=torch.device(sys.argv[1])
+if device.type=='cuda':
+    if not torch.cuda.is_available() or device.index>=torch.cuda.device_count():
+        raise RuntimeError('CUDA unavailable, check PyTorch build, GPU and CUDA_VISIBLE_DEVICES')
+    torch.cuda.set_device(device)
+x=torch.ones((32,32),device=device,requires_grad=True)
+torch.fft.fft2(x).abs().square().mean().backward()
+assert torch.isfinite(x.grad).all()
+print('READY',torch.__version__,torch.cuda.get_device_name(device) if device.type=='cuda' else 'CPU',flush=True)
+size=int(sys.argv[2])
+if size:
+    with tempfile.TemporaryDirectory(prefix='gtlp-') as root:
+        os.chdir(root)
+        with tempfile.TemporaryFile() as fp:
+            while size:
+                block=sys.stdin.buffer.read(min(size,262144))
+                if not block: raise EOFError('upload cancelled')
+                fp.write(block)
+                size-=len(block)
+            with zipfile.ZipFile(fp) as z:
+                z.extractall('.')
+        sys.path.insert(0,root)
+        runpy.run_path('gpu_worker.py',run_name='__main__')
+"""
+
+
+def package(fp,proc,initial,planes,targets,steps,rate):
+    job = dict(pitch=proc.pitch,planes=[asdict(p) for p in planes],steps=steps,rate=rate)
+    with zipfile.ZipFile(fp,"w") as archive:
+        def add(name,data):
+            with archive.open(name,"w",force_zip64=True) as out:
+                np.save(out,data,allow_pickle=False)
+        for name in ("gpu_worker.py","torch_process.py","optics.py"):
+            archive.write(Path(__file__).with_name(name),name)
+        if not isinstance(proc,Ideal):
+            gt = proc.gt
+            job["gt"] = dict(kind=gt.forward_kind,maximum=gt.max_depth_um,
+                             limits=list(map(float,gt.dose_limits)),coeff=gt.forward_coeff.tolist())
+            add("response.npy",proc.response.astype("float32"))
+        archive.writestr("job.json",json.dumps(job))
+        add("start.npy",initial)
+        for i,target in enumerate(targets):
+            add(f"t{i}.npy",target.astype("float32"))
+    size = fp.tell()
+    fp.seek(0)
+    return size
+
+
+def exchange(login,fp=None,size=0,shape=None,ideal=False,steps=0,cancel=None,progress=None):
+    tr = connect(login)
+    done = threading.Event()
+    def watch():
+        while not done.wait(.25):
+            if cancel.is_set():
+                tr.close()
+                return
+    if cancel:
+        threading.Thread(target=watch,daemon=True).start()
+    try:
+        channel = tr.open_session(timeout=20)
+        channel.settimeout(600)
+        channel.exec_command(shlex.join([login.python,"-u","-c",_BOOT,login.device,str(size)]))
+        errors = bytearray()
+        def collect():
+            while True:
+                part = channel.recv_stderr(4096)
+                if not part:
+                    break
+                errors.extend(part)
+                del errors[:-4096]
+        reader = threading.Thread(target=collect,daemon=True)
+        reader.start()
+        stream = channel.makefile("rb")
+        def line():
+            raw = stream.readline(4096)
+            if not raw:
+                reader.join(2)
+                msg = errors.decode("utf8","replace").strip()[-900:]
+                raise RuntimeError("远端计算中断，请检查 Python、torch、numpy、scipy 和显存。\n"+msg)
+            return raw.decode("utf8","replace").strip()
+        header = line()
+        if not header.startswith("READY "):
+            raise RuntimeError("远端标准输出含额外信息，请关闭非交互 shell 的欢迎消息。")
+        info = header[6:]
+        if not size:
+            if channel.recv_exit_status()!=0:
+                raise RuntimeError("远端自检未正常结束。")
+            return info
+        if progress:
+            progress("已连接 "+info+"，正在上传模型参数和优化数据…")
+        while block:=fp.read(262144):
+            channel.sendall(block)
+        history = []
+        for i in range(steps+1):
+            tag,num,value = line().split()
+            if tag!="STEP" or int(num)!=i or not np.isfinite(float(value)):
+                raise ValueError("远端进度异常。")
+            history.append(float(value))
+            if progress:
+                progress(f"{info} · {i}/{steps} · MSE {history[-1]:.6g} · 最佳 {min(history):.6g}")
+        dtype = np.dtype("<f4" if ideal else "uint8")
+        expected = int(np.prod(shape))*dtype.itemsize
+        if line()!=f"RESULT {expected}":
+            raise ValueError("远端返回尺寸不符。")
+        data = stream.read(expected)
+        if len(data)!=expected or channel.recv_exit_status()!=0:
+            raise ValueError("远端结果不完整，请重新运行。")
+        best = np.frombuffer(data,dtype).reshape(shape)
+        if not np.isfinite(best).all() or (ideal and (best.min()<0 or best.max()>2*np.pi+1e-6)):
+            raise ValueError("远端相位无效。")
+        return best,history,info
+    finally:
+        done.set()
+        tr.close()
+        if cancel and cancel.is_set():
+            raise InterruptedError("已取消远端任务。")
+
+
+def remote_optimize(login,proc,initial,planes,targets,steps,rate,cancel=None,progress=None):
+    with tempfile.TemporaryFile() as fp:
+        size = package(fp,proc,initial,planes,targets,steps,rate)
+        return exchange(login,fp,size,initial.shape,isinstance(proc,Ideal),steps,cancel,progress)

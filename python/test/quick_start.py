@@ -5,7 +5,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 EXAMPLES = Path(__file__).resolve().parents[2] / "examples"
 GUIDE = """GTLP Studio 快速体验
 
-解压后使用 GTLP-Studio.exe 打开相应文件。四个示例相互独立，输出请另选目录。
+解压后使用 GTLP-Studio.exe 打开相应文件。五个示例相互独立，输出请另选目录。
 
 01-pattern  标定图案
 载入 0.5um 或 1um 下的 pattern.json，点击生成并保存图案。
@@ -28,6 +28,14 @@ GUIDE = """GTLP Studio 快速体验
 直接运行可预测高度、相位和光强。另选空目录，勾选优化，追加 ring.png 作为目标，迭代 30 次，学习率 1。
 输出 optimized.bmp，量化光强 MSE 预计从 0.34685 降至 0.01185。参考结果见 forward 和 optimized 子目录。
 此例使用 0920 实测标定和合成目标，未做实物光场验证。
+
+05-point  三色点光源与多平面联合优化
+进入第四页，选择理想相位设计。先点三色点源示例，再改 N 为 128，pitch 填 1 μm，清空 L。
+波长 650 520 450，d₁ 为 100，d₂ 填 1 2，勾选全部组合，折射率留空。
+按 01 至 06 的顺序追加 6 张目标图，迭代 100 次，学习率 0.02，输出到新目录。
+预计平均 MSE 从 1.21364 降到 0.59104，结果见 design。先在本机运行，再尝试 SSH。
+SSH 指令示例  ssh -p 2222 user@node@gpu.example.com
+解析后先核对主机指纹，再输入密码并测试计算。服务器需提供 Python、NumPy、SciPy 和 CUDA 版 PyTorch。
 
 0920 实测复核
 test/result 包含 0.5 μm 实测曲线、点表、标定文件和软件截图。
@@ -58,3 +66,6 @@ if __name__ == "__main__":
         for f in sorted((data/"optics").rglob("*")):
             if f.is_file():
                 out.write(f,"04-optics/"+f.relative_to(data/"optics").as_posix())
+        for f in sorted((data/"point").rglob("*")):
+            if f.is_file():
+                out.write(f,"05-point/"+f.relative_to(data/"point").as_posix())

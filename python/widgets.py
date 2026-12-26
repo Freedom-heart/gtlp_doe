@@ -141,6 +141,8 @@ class Page(tk.Frame):
 
         def poll():
             if not task.done():
+                if getattr(self,"note",None) and self.note!=self.status.get():
+                    self.status.set(self.note)
                 self.after(75, poll)
                 return
             self.busy = False
