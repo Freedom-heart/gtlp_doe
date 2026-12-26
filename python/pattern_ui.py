@@ -1,6 +1,7 @@
 """Pattern selector shared by two independent pages."""
 from pathlib import Path
 import tkinter as tk
+import re
 from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
@@ -27,8 +28,13 @@ class Recipe:
         line = row(box)
         self.inputs = [field(line, "曝光像素 (μm)", self.pixel),
                        field(line, "最短周期 (μm)", self.shortest)]
+        ttk.Button(line,text="0.5 μm / 周期 2 μm",command=self.half_two).pack(side="left",padx=4)
         self.mode = label(line, "", 13, TEAL)
         self.mode.pack(side="left")
+        self.periods = tk.StringVar()
+        line = row(box)
+        self.inputs.append(field(line,"LP 周期表 (μm)",self.periods,32))
+        label(line,"可选，空格分隔，优先于最短周期",12,MUTED).pack(side="left")
         self.summary = label(box, size=13, color=MUTED, justify="left", wraplength=680)
         self.summary.pack(anchor="w", pady=(4,1))
         if preview:
@@ -36,7 +42,7 @@ class Recipe:
             self.canvas = tk.Canvas(frame, height=123, bg=NAV, highlightthickness=0)
             self.canvas.pack(fill="x", pady=4)
             self.canvas.bind("<Configure>", self.refresh)
-        for var in (self.pixel, self.shortest):
+        for var in (self.pixel, self.shortest, self.periods):
             var.trace_add("write", self.refresh)
         self.refresh()
 
@@ -44,11 +50,23 @@ class Recipe:
         self.loaded = plan
         for entry in self.inputs:
             entry.configure(state="readonly" if plan else "normal")
+        self.periods.set("")
         self.pixel.set(f"{plan.pixel_um if plan else value:g}")
         self.shortest.set(f"{plan.periods_um[0] if plan else 2*value:g}")
         self.refresh()
 
+    def half_two(self):
+        self.preset(.5)
+        self.shortest.set("2")
+
     def design(self):
+        if not self.loaded and self.periods.get().strip():
+            values = re.split(r"[,，;；\s]+",self.periods.get().strip())
+            try:
+                periods = tuple(map(float,values))
+            except ValueError:
+                raise ValueError("请用空格分隔 LP 周期数值。")
+            return Pattern.custom(number(self.pixel,"曝光像素"),periods)
         return self.loaded or Pattern.preset(pixel_um=number(self.pixel,"曝光像素"),
                                              shortest_um=number(self.shortest,"最短周期"))
 
@@ -70,6 +88,8 @@ class Recipe:
             plan = self.design()
             if self.loaded:
                 self.mode.configure(text="已载入配置 · 点线宽可重设")
+            elif self.periods.get().strip():
+                self.mode.configure(text="周期表优先")
             elif plan.pixel_um in self.tabs and plan.periods_um[0] == 2*plan.pixel_um:
                 self.tabs[plan.pixel_um].configure(bg=TEAL, fg="white")
             else:

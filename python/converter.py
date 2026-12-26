@@ -54,6 +54,8 @@ class GTModel:
                 if bounds.size != 2 or not np.isfinite(bounds).all() or bounds[0]>=bounds[1]:
                     raise ValueError("无效 GT 拟合范围。")
                 digest.update(kind.encode()+np.r_[bounds,coeff].astype("<f8").tobytes())
+                if k=="dose":
+                    self.forward_kind,self.forward_coeff = kind,coeff
                 if linked:
                     fn = invert_forward(str(m.dose_type),_array(m.dose_coeff).ravel(),self.dose_limits)
                 else:
@@ -87,6 +89,7 @@ class GTModel:
             self.inverse_max = float(inverse_range[-1])
             self.dose_coefficients = dose_coefficients
             self.dose_limits = dose_range[[0,-1]]
+            self.forward_kind,self.forward_coeff = "polynomial",dose_coefficients
             self.mode = "polynomial"
             return
         raise ValueError("GT 仅含采样点或格式无效。请从测量 CSV 重新生成解析模型。")

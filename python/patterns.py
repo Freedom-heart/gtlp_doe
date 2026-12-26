@@ -37,6 +37,17 @@ class Pattern:
         return cls(pixel, tuple(t*scale for t in PERIODS_1),
                    tuple(w*scale for w in WIDTHS))
 
+    @classmethod
+    def custom(cls, pixel_um, periods):
+        """A list overrides the shortest-period shortcut. Reuse standard layouts."""
+        periods = tuple(map(float,periods))
+        if len(periods)<2:
+            raise ValueError("自定义 LP 请至少填写两个递增周期。")
+        base = cls.preset(pixel_um=pixel_um,shortest_um=periods[0])
+        if periods==base.periods_um:
+            return base
+        return cls(pixel_um,periods,tuple(max(20.,4*t) for t in periods))
+
     def __post_init__(self):
         if not np.isfinite(self.pixel_um) or self.pixel_um <= 0:
             raise ValueError("曝光像素须为正数，单位 μm。")
@@ -154,10 +165,16 @@ if __name__ == "__main__":
     parser.add_argument("--line-um", type=float, choices=[.5,1,2], default=1.)
     parser.add_argument("--pixel-um", type=float)
     parser.add_argument("--shortest-um", type=float)
+    parser.add_argument("--periods", nargs="+", type=float, help="自定义递增周期列表，单位 μm")
     parser.add_argument("--config", help="按已有 pattern.json 生成")
     args = parser.parse_args()
     try:
-        design = Pattern.load(args.config) if args.config else Pattern.preset(args.line_um,args.pixel_um,args.shortest_um)
+        if args.periods:
+            if args.config or args.shortest_um is not None:
+                parser.error("--periods 与 --config、--shortest-um 不能同时指定")
+            design = Pattern.custom(args.line_um if args.pixel_um is None else args.pixel_um,args.periods)
+        else:
+            design = Pattern.load(args.config) if args.config else Pattern.preset(args.line_um,args.pixel_um,args.shortest_um)
         print("请随测量文件保留配置",design.generate(args.directory))
     except (ValueError, TypeError, OSError) as exc:
         parser.error(str(exc))

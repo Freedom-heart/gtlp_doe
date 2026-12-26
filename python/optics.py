@@ -1,0 +1,176 @@
+"""Scalar diffraction and differentiable exposure. Lengths in µm except where named."""
+from dataclasses import dataclass
+import numpy as np
+from scipy import fft
+from scipy.special import expit
+from converter import GTModel, load_lp
+
+
+@dataclass(frozen=True)
+class Plane:
+    nm: float
+    mm: float
+    index: float = None
+
+    def __post_init__(self):
+        if not np.isfinite([self.nm,self.mm]).all() or self.nm<=0:
+            raise ValueError("波长须为正，传播距离须为有限值。")
+        if not np.isfinite(self.n) or self.n<=1:
+            raise ValueError("折射率须大于 1，请检查波长或手动输入折射率。")
+
+    @property
+    def n(self):
+        # Material dispersion from mult_lam_distance.ipynb, wavelength in nm.
+        return self.index if self.index is not None else 1.591+13400/self.nm**2-3.3e8/self.nm**4
+
+    @property
+    def scale(self):
+        return 2*np.pi*(self.n-1)*1000/self.nm
+
+
+def method(shape,pitch,plane):
+    wave = plane.nm*.001
+    critical = 2*min(shape)*pitch**2/wave*np.sqrt(max(0,1-(wave/(2*pitch))**2))
+    return "RSC" if abs(plane.mm)*1000>critical else "ASM"
+
+
+def kernel(shape,pitch,plane):
+    """Unshifted frequency kernel matching wave_propagation.py, with rectangular support."""
+    ny,nx = [n+2*((n+1)//2) for n in shape]
+    wave,z = plane.nm*.001,plane.mm*1000
+    k = 2*np.pi/wave
+    rsc = method(shape,pitch,plane)=="RSC"
+    def axis(n):
+        if rsc:
+            # Preserve the reference implementation's linspace endpoints.
+            return np.linspace(-n*pitch/2,n*pitch/2-pitch/n,n)**2
+        return (2*np.pi*fft.fftfreq(n,pitch))**2
+    x,y = axis(nx),axis(ny)
+    result = np.empty((ny,nx),np.complex64 if max(shape)>=1024 else np.complex128)
+    for start in range(0,ny,128):
+        block = slice(start,start+128)
+        rr = y[block,None]+x
+        if rsc:
+            r = np.sqrt(rr+z*z)
+            ik = 1j*np.sign(z)*k
+            result[block] = abs(z)/(2*np.pi*r*r)*(1/r-ik)*np.exp(ik*r)
+        else:
+            result[block] = np.exp(1j*z*np.sqrt(np.maximum(k*k-rr,0)))
+    if rsc:
+        result = fft.fft2(fft.fftshift(result),overwrite_x=True)
+        norm = abs(result[0,0])
+        if not np.isfinite(norm) or norm==0:
+            raise ValueError("RSC 归一化失败，请检查传播参数。")
+        result /= norm
+    return result
+
+
+def propagate(field,H,adjoint=False):
+    # Centered crop and zero extension are each other's adjoints.
+    y,x = [(n+1)//2 for n in field.shape]
+    padded = np.pad(field.astype(H.dtype,copy=False),((y,y),(x,x)))
+    spectrum = fft.fft2(padded,overwrite_x=True)
+    if adjoint:
+        for i in range(0,len(H),128):
+            spectrum[i:i+128] *= H[i:i+128].conj()
+    else:
+        spectrum *= H
+    return fft.ifft2(spectrum,overwrite_x=True)[y:-y,x:-x].copy()
+
+
+class Process:
+    def __init__(self,gt_file,lp_file,shape,pitch):
+        if not np.isfinite(pitch) or pitch<=0:
+            raise ValueError("曝光 pitch 必须为正。")
+        self.shape,self.pitch = tuple(shape),pitch
+        self.gt = g = GTModel(gt_file)
+        lp = load_lp(lp_file)
+        if lp.gt_id and lp.gt_id!=g.gt_id:
+            raise ValueError("GT 与 LP 模型不配套。")
+        if lp.pattern_id and g.pattern_id and g.pattern_id!=lp.pattern_id:
+            raise ValueError("标定图案不匹配。")
+        for m in (g,lp):
+            if m.pixel_um is not None and not np.isclose(pitch,m.pixel_um):
+                raise ValueError(f"pitch 与标定曝光像素 {m.pixel_um:g} μm 不符。请核对 L 和 BMP 列数。")
+        self.cutoff = lp.f_max
+        # Same response, DC and out-of-band policy as phase conversion.
+        _,response,band = lp._prepare(np.zeros(shape,np.float32),pitch)
+        response[~band] = 0.
+        self.response = response
+
+    def filter(self,dose):
+        return fft.irfft2(fft.rfft2(dose)*self.response,s=self.shape)
+
+    def height(self,dose):
+        return self.gt.max_depth_um-self.gt.dose_to_depth(self.filter(dose))
+
+    def slope(self,x,depth):
+        g = self.gt
+        c = g.forward_coeff
+        if g.forward_kind in ("logsoftplus","softplus"):
+            a,k,h,d = c[:4]
+            t = k*(x-h)
+            slope = a*k*expit(t)
+            if g.forward_kind=="logsoftplus":
+                slope *= c[4]/(1+c[4]*np.logaddexp(0,t))
+        else:
+            slope = np.polyval(np.polyder(c),x)
+        lo,hi = g.dose_limits
+        active = (x>=lo)&(x<=hi)
+        if g.mode!="polynomial":
+            active &= depth>0
+        return np.where(active,slope,0.)
+
+
+def objective(process,dose,planes,targets,operators,gradient=True):
+    """Mean intensity MSE and exact adjoint gradient w.r.t. continuous gray levels."""
+    if not planes or len(planes)!=len(targets) or len(operators)!=len(planes):
+        raise ValueError("每个观测面需提供一张目标强度图。")
+    x = process.filter(dose)
+    depth = process.gt.dose_to_depth(x)
+    height = process.gt.max_depth_um-depth
+    if gradient:
+        grad = np.zeros_like(height)
+    loss = 0.
+    for plane,target,saved in zip(planes,targets,operators):
+        H = saved if saved is not None else kernel(process.shape,process.pitch,plane)
+        field = np.exp(1j*height*plane.scale)
+        out = propagate(field,H)
+        error = abs(out)**2-target
+        loss += np.mean(error**2)
+        if gradient:
+            back = propagate(out*error,H,True)
+            grad += 4*plane.scale*(field.conj()*back).imag/dose.size
+        del H,field,out,error
+        if gradient:
+            del back
+    if not np.isfinite(loss):
+        raise ValueError("光强计算溢出，请核对输入。")
+    derivative = -process.filter(grad*process.slope(x,depth))/len(planes) if gradient else None
+    return loss/len(planes),derivative
+
+
+def optimize(process,initial,planes,targets,steps,rate,cancel=None):
+    """Projected Adam. Compare actual rounded exposures, including the initial BMP."""
+    if steps<1 or not np.isfinite(rate) or rate<=0:
+        raise ValueError("优化迭代次数和学习率必须为正。")
+    dose = initial.astype(float)
+    cache = dose.size*len(planes)<=2_000_000
+    ops = [kernel(dose.shape,process.pitch,p) if cache else None for p in planes]
+    m,v,best_loss = 0.,0.,np.inf
+    history = []
+    for i in range(steps+1):
+        if cancel and cancel.is_set():
+            raise ValueError("已停止优化。")
+        pixels = np.rint(dose).astype(np.uint8)
+        score,_ = objective(process,pixels,planes,targets,ops,False)
+        history.append(float(score))
+        if score<best_loss:
+            best,best_loss = pixels,score
+        if i==steps:
+            break
+        _,grad = objective(process,dose,planes,targets,ops)
+        m,v = .9*m+.1*grad,.999*v+.001*grad**2
+        dose -= rate*(m/(1-.9**(i+1)))/(np.sqrt(v/(1-.999**(i+1)))+1e-12)
+        np.clip(dose,0,255,out=dose)
+    return best,history

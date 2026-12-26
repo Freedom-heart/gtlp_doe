@@ -5,6 +5,7 @@ from tkinter import messagebox, ttk
 
 from PIL import Image, ImageTk
 from calibration_ui import CalibrationPage
+from simulation_ui import SimulationPage
 from conversion_ui import ConversionPage
 from pattern_ui import PatternPage
 from widgets import BG, NAV, font, label, theme
@@ -31,7 +32,7 @@ class App:
         label(brand, "灰度光刻工具", 12, "#a9c1d6").pack(anchor="w")
         self.nav = []
         label(side,"工作区",12,"#9bb6cd").pack(anchor="w",padx=25,pady=(0,10))
-        for i,(title,subtitle) in enumerate([("标定图案","GTLP  ·  BMP"),("测量标定","CSV  →  MAT"),("相位转换","NPY  →  BMP")]):
+        for i,(title,subtitle) in enumerate([("标定图案","GTLP  ·  BMP"),("测量标定","CSV  →  MAT"),("相位转换","NPY  →  BMP"),("加工与光场","BMP  →  光强 / 优化")]):
             panel = tk.Canvas(side, bg=NAV, height=76, highlightthickness=0, cursor="hand2", takefocus=True)
             panel.pack(fill="x",padx=12,pady=3)
             panel.create_rectangle(0,0,4,76,width=0,tags="stripe")
@@ -43,6 +44,9 @@ class App:
                 panel.create_line(15,44,22,38,28,40,37,27,fill=color,width=2)
                 for x,y in ((15,44),(22,38),(28,40),(37,27)):
                     panel.create_oval(x-2,y-2,x+2,y+2,fill=color,outline="")
+            elif i == 3:
+                for j in (-1,0,1):
+                    panel.create_line(15,39+j*11,29,39,42,39-j*11,fill=color,width=2)
             else:
                 for r in (4,8,12):
                     panel.create_oval(26-r,36-r,26+r,36+r,outline=color,width=1.5)
@@ -58,7 +62,7 @@ class App:
         self.scroll = ttk.Scrollbar(root, command=self.view.yview)
         self.view.configure(yscrollcommand=self.scroll.set)
         self.view.pack(fill="both",expand=True)
-        self.pages = [PatternPage(self.view), CalibrationPage(self.view), ConversionPage(self.view)]
+        self.pages = [PatternPage(self.view), CalibrationPage(self.view), ConversionPage(self.view), SimulationPage(self.view)]
         self.content = self.view.create_window(0,0,anchor="nw")
         def resize_view(event):
             self.view.itemconfigure(self.content, width=event.width)

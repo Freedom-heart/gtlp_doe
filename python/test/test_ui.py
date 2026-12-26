@@ -30,8 +30,35 @@ class DesktopTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.root = root
         self.app = App(root)
-        self.pattern, self.cal, self.convert = self.app.pages
+        self.pattern, self.cal, self.convert,self.sim = self.app.pages
         root.update()
+
+    @patch("app.messagebox.showinfo")
+    @patch("app.messagebox.showerror")
+    def test_fourth_tool(self,error,info):
+        self.pattern.recipe.half_two()
+        self.cal.recipe.half_two()
+        self.assertEqual(self.pattern.recipe.design().identity,self.cal.recipe.design().identity)
+        self.click_nav(3)
+        p = self.sim
+        data = Path(__file__).with_name("result")
+        with tempfile.TemporaryDirectory() as folder:
+            p.bmp.set(str(data/"GT_LP.bmp"))
+            p.gt.set(str(data/"GT.mat"))
+            p.lp.set(str(data/"LP.mat"))
+            p.out.set(folder)
+            p.z.set("1 10")
+            p.inverse.set(True)
+            p.toggle()
+            p.steps.set("2")
+            p.paths.insert("end",(str(data/"optics/ring.png")+"\n")*2)
+            self.submit(p)
+            error.assert_not_called()
+            self.assertEqual(len(p.items),2)
+            p.menu.current(1)
+            p.preview()
+            self.assertTrue(all(hasattr(v,"photo") for v in p.views))
+            self.assertTrue((Path(folder)/"optimized.bmp").is_file())
 
     def click_nav(self, index):
         self.app.nav[index].event_generate("<Button-1>", x=100, y=45)
