@@ -2,6 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
+import hashlib
 import csv
 import itertools
 from dataclasses import asdict
@@ -39,28 +40,83 @@ def describe(p):
     return f"{p.nm:g} nm · {source} · d₂ {p.mm:g} mm"
 
 
-def save_map(folder,name,data,colors):
+def save_map(folder,name,data,colors,arrays=True):
     if not np.isfinite(data).all():
         raise ValueError("模拟结果无效，请检查参数。")
-    np.save(folder/(name+".npy"),data)
+    if arrays:
+        np.save(folder/(name+".npy"),data)
     a,b = data.min(),data.max()
     im = Image.fromarray(((data-a)*(255/max(float(b-a),1e-12))).astype(np.uint8))
+    if not arrays:
+        im.thumbnail((1024,1024),Image.Resampling.LANCZOS)
     ImageOps.colorize(im,*colors).save(folder/(name+".png"))
 
 
+def read_dose(path):
+    """Never rescale, recolor or silently quantize the user's exposure."""
+    if Path(path).suffix.lower()==".npy":
+        dose = np.load(path,allow_pickle=False)
+        if dose.ndim!=2 or dose.dtype!=np.uint8 or min(dose.shape)<2:
+            raise ValueError("剂量 NPY 需要二维 uint8 灰度数组。")
+        return dose
+    with Image.open(path) as im:
+        if im.format!="BMP" or im.mode!="L" or min(im.size)<2:
+            raise ValueError("请选择 8 位灰度曝光 BMP，不能使用彩色预览图。")
+        return np.array(im)
+
+
+def block_match(dose):
+    """Fraction of aligned 2x2 blocks with four identical values."""
+    if any(n%2 for n in dose.shape):
+        return None
+    a = dose[::2,::2]
+    return float(np.mean((a==dose[::2,1::2]) & (a==dose[1::2,::2]) & (a==dose[1::2,1::2])))
+
+
+def verify_metrics(intensity,path,mean):
+    rows,cols = intensity.shape
+    with Image.open(path) as im:
+        target = np.asarray(im.convert("L").resize((cols,rows),Image.Resampling.LANCZOS))
+    if not target.any():
+        raise ValueError("目标图不能全黑。")
+    # Accumulate in strips to avoid keeping multiple full floating target arrays.
+    scale = mean/target.mean()
+    avg = intensity.mean(dtype=float)
+    err = norm = xx = yy = xy = bright = 0.
+    for first in range(0,rows,128):
+        sl = slice(first,first+128)
+        t = target[sl]*scale
+        y = intensity[sl].astype(float)
+        err += np.sum((y-t)**2)
+        norm += np.sum(t*t)
+        xx += np.sum((t-mean)**2)
+        yy += np.sum((y-avg)**2)
+        xy += np.sum((t-mean)*(y-avg))
+        bright += y[t>mean].sum()
+    pearson = float(xy/np.sqrt(xx*yy)) if xx>1e-20 and yy>1e-20 else None
+    return dict(target=Path(path).name,mse=float(err/target.size),rrmsd=float(np.sqrt(err/norm)),
+                pearson=pearson,energy=float(bright/target.size),total=float(avg))
+
+
 def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,rate=1.,cancel=None,
-             ideal_size=None,login=None,progress=None,criterion=Loss(),monitor=None,interval=5):
+             ideal_size=None,login=None,progress=None,criterion=Loss(),monitor=None,interval=5,
+             *,verify=False,repeat=1,arrays=True):
     ideal = ideal_size is not None
+    if verify and (steps or ideal or login):
+        raise ValueError("剂量验证只做本机前向预测，不执行优化。")
+    if repeat not in (1,2) or (not verify and (repeat!=1 or not arrays)):
+        raise ValueError("仅剂量验证支持复制像素或精简输出。")
+    if verify and targets and len(targets)!=len(planes):
+        raise ValueError("请按观测面顺序每面提供一张目标，或清空全部目标。")
     if ideal:
         if not steps or not 2<=ideal_size<=16000:
             raise ValueError("理想设计需要目标图和 2～16000 的网格边长。")
         rows = cols = ideal_size
         dose = None
     else:
-        with Image.open(bmp) as im:
-            if im.format!="BMP" or im.mode!="L":
-                raise ValueError("请选择 8 位灰度曝光 BMP，不能使用彩色预览图。")
-            dose = np.asarray(im)
+        dose = read_dose(bmp)
+        if repeat==2:
+            dose = dose.repeat(2,0).repeat(2,1)
         rows,cols = dose.shape
     if length is not None:
         derived = length*1000/cols
@@ -117,6 +173,12 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
     else:
         metadata.update(cutoff_um_inv=proc.cutoff,gt_id=proc.gt.gt_id,
                         input_bmp=Path(bmp).name,pattern_id=proc.gt.pattern_id)
+    if verify:
+        metadata["verification"] = dict(repeat=repeat,input_pitch_um=pitch*repeat,
+            blocks_equal=block_match(dose),dose_min=int(dose.min()),dose_max=int(dose.max()),
+            exposure_sha256=hashlib.sha256(dose.tobytes()).hexdigest(),
+            height_min_um=float(height.min()),height_max_um=float(height.max()),
+            arrays=arrays,target_mean=criterion.target_mean if targets else None)
     if steps:
         if criterion.mode=="MSE":
             metadata["phase_mse" if ideal else "float_mse"] = history
@@ -139,7 +201,7 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
                 writer = csv.writer(f)
                 writer.writerow(["step","loss","best_loss"])
                 writer.writerows(zip(range(len(history)),history,np.minimum.accumulate(history)))
-        save_map(dest,"height_um",height,("#102441","#50e6cc"))
+        save_map(dest,"height_um",height,("#102441","#50e6cc"),arrays)
         for i,p in enumerate(planes,1):
             if cancel and cancel.is_set():
                 raise ValueError("已停止模拟。")
@@ -149,14 +211,19 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             u = propagate(illumination(dose.shape,pitch,p)*phasor(phase),kernel(dose.shape,pitch,p))
             intensity = abs(u)**2
             prefix = f"{i:02d}_"
-            save_map(dest,prefix+"phase_rad",phase,("#271649","#ffcf71"))
-            save_map(dest,prefix+"intensity",intensity,("black","white"))
+            save_map(dest,prefix+"phase_rad",phase,("#271649","#ffcf71"),arrays)
+            save_map(dest,prefix+"intensity",intensity,("black","white"),arrays)
             metrics = dict(**asdict(p),n=p.n,method=method(dose.shape,pitch,p),peak=float(intensity.max()))
             if steps:
                 target = images[i-1]
                 metrics.update(target=Path(targets[i-1]).name,**criterion.numpy(intensity,target,False,True))
+            elif verify and targets:
+                metrics.update(verify_metrics(intensity,targets[i-1],criterion.target_mean))
+            del u,phase,intensity
             metadata["planes"].append(metrics)
             previews.append((f"{i} · {describe(p)} · "+metrics["method"],prefix))
+        if verify and targets:
+            metadata["verification"]["mean_mse"] = float(np.mean([m["mse"] for m in metadata["planes"]]))
         if steps:
             verified = float(np.mean([m["loss"] for m in metadata["planes"]]))
             metadata["optimization"]["verified_loss"] = verified
@@ -201,6 +268,8 @@ class SimulationPage(Page):
         mode_line = line = row(setup,(0,12))
         ttk.Radiobutton(line,text="实测 GT / LP 直写",variable=self.ideal,value=False,command=self.change_mode).pack(side="left")
         ttk.Radiobutton(line,text="理想相位设计",variable=self.ideal,value=True,command=self.change_mode).pack(side="left",padx=16)
+        self.verifier = None
+        ttk.Button(mode_line,text="验证 Dose…",command=self.open_verifier).pack(side="right",padx=8)
         self.inputs = box = card(setup,"输入与保存")
         self.source = tk.StringVar(value="平面波")
         self.d1 = tk.StringVar(value="100")
@@ -314,6 +383,13 @@ class SimulationPage(Page):
             im = tk.Label(frame,bg=CARD)
             im.pack()
             self.views.append(im)
+
+    def open_verifier(self):
+        from verification_ui import Verification
+        if self.verifier is None or not self.verifier.winfo_exists():
+            self.verifier = Verification(self)
+        self.verifier.winfo_toplevel().lift()
+        return self.verifier
 
     def change_mode(self):
         if self.ideal.get():
