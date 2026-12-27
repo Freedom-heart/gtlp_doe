@@ -4,6 +4,9 @@
 
 | 任务 | 命令或脚本 |
 | --- | --- |
+| 从 data2.0 原始数据复现 [1227 标定](../../examples/1227/README.md) | `python python/test/calibrate_1227.py outputs/calibration_1227` |
+| 核对两张百家姓 BMP 和九个观测结果 | `python python/test/surnames_1227.py --check` |
+| 重跑 1227 两组百家姓优化 | `python python/test/surnames_1227.py outputs/surnames_1227` |
 | 从原始 CSV 生成[复核图、采样数据和标定表](result/) | `python python/test/reproduce_0920.py`，核验后更新 `python/test/result/` 中的计算结果 |
 | 单元测试和桌面测试 | `python -B -m unittest discover -s python/test -v`，无图形显示时会跳过 Tk 测试 |
 | 模拟测量和 0920 已有标定表示例 | `python python/test/run_examples.py` 或双击 `demo.bat` |

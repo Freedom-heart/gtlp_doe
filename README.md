@@ -4,6 +4,14 @@ GTLP Studio 用实测的灰度–深度关系（GT）和空间频率响应（LP�
 
 [下载 Windows x64 软件](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software/windows/GTLP-Studio.exe) · [下载案例包](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software/examples/quick-start.zip) · [完整源码和数据](https://github.com/Freedom-heart/gtlp_doe/archive/refs/heads/software.zip) · [安装与运行](docs/running.md)
 
+## 1227 实测标定与百家姓 DOE
+
+从 [data2.0](https://github.com/Freedom-heart/gtlp_doe/releases/tag/data2.0) 的二维 GT 和一维 LP 提取 35 个灰度点和 9 段响应。下图为第二张 DOE 在三种平面波分别照明时的预测结果。每个波长对应两个观测距离，六幅光强共用一张曝光图。
+
+[1227 标定、取样窗与操作说明](examples/1227/README.md) · [下载 1227 体验包](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software/examples/1227-studio.zip) · [单平面 BMP](examples/1227/single/optimized.bmp) · [双平面 BMP](examples/1227/dual/optimized.bmp)
+
+![1227 三波长双平面模拟光强](examples/1227/dual.png)
+
 ## 用实测标定设计圆环光场
 
 给定一张初始曝光图，希望 650 nm 平面波经过 DOE 后，在 1 mm 处形成圆环。用 0920 实测 GT/LP 预测加工响应，优化 30 步，**8 位曝光图的模拟光强 MSE 从 0.34685 降至 0.01185**。
@@ -72,7 +80,7 @@ flowchart TD
 | 新图案 | 2、3、4、5、6、8、10、16、60 | 4 | 0.5 μm⁻¹ |
 | [0920 原图](examples/patterns/0.5um) | 1、2、3、4、6、8、10、16、60 | 2 | 1 μm⁻¹ |
 
-两张图的曝光像素都是 0.5 μm，LP 总长也都是 698.5 μm，**只核对总长无法区分周期表**。0920 首段 R² 约为 0.0427，复核后采用第 2～9 段，有效上限为 0.5 μm⁻¹。新图案的有效上限要由新测量决定。请为新批次重新标定，保留配套的 GT 和 LP。
+两张图的曝光像素都是 0.5 μm，LP 总长也都是 698.5 μm，**只核对总长无法区分周期表**。0920 首段 R² 约为 0.0427，复核后采用第 2～9 段，有效上限为 0.5 μm⁻¹。[1227 实测](examples/1227/README.md)使用新图案，统一避开每段两端各 5 μm 的过渡区后保留九段。请为新批次重新标定，保留配套的 GT 和 LP。
 
 [加工尺寸、扫描位置与手动标定](docs/calibration.md) · [0920 逐段核对](examples/0920/README.md) · [曲线复核示例](python/test/result/review.png)
 
