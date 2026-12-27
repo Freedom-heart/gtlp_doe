@@ -4,6 +4,12 @@ GTLP Studio 用实测的灰度–深度关系（GT）和空间频率响应（LP�
 
 [下载 Windows x64 软件](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software/windows/GTLP-Studio.exe) · [下载案例包](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software/examples/quick-start.zip) · [完整源码和数据](https://github.com/Freedom-heart/gtlp_doe/archive/refs/heads/software.zip) · [安装与运行](docs/running.md)
 
+## 2 mm 平面波 DOE 与 Dose 验证
+
+[下载 2 mm 案例包](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software/examples/1227-2mm.zip) · [查看结果和复算步骤](examples/1227/2mm/README.md)
+
+1 μm 设计网格，0.5 μm 曝光，每个灰度复制成 2×2。单距离 30 mm 和双距离 30、50 mm 分别训练 1000 步。在「加工与光场 → 验证 Dose…」中载入案例或自己的 8 位曝光图，可独立预测高度、相位和光强。
+
 ## 1227 实测标定与百家姓 DOE
 
 从 [data2.0](https://github.com/Freedom-heart/gtlp_doe/releases/tag/data2.0) 的二维 GT 和一维 LP 提取 35 个灰度点和 9 段响应。下图为第二张 DOE 在三种平面波分别照明时的预测结果。每个波长对应两个观测距离，六幅光强共用一张曝光图。
