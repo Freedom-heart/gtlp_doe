@@ -3,3 +3,4 @@ __pycache__/
 outputs/
 examples/0920/measurements/gt_*.csv
 examples/0920/measurements/*.tmp
+examples/1227/measurements/gt_*.csv
