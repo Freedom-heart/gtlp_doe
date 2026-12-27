@@ -2,7 +2,7 @@
 
 GTLP Studio 用实测的灰度–深度关系（GT）和空间频率响应（LP），预测激光直写后 DOE 的高度与光场。给定目标光强图，还可以**直接优化每个像素的曝光灰度**，得到可送入直写机的 8 位 BMP。
 
-[下载 Windows x64 软件](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/release/gtlp-1.0/windows/GTLP-Studio.exe) · [下载案例包](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/release/gtlp-1.0/examples/quick-start.zip) · [完整源码和数据](https://github.com/Freedom-heart/gtlp_doe/archive/refs/heads/release/gtlp-1.0.zip) · [安装与运行](docs/running.md)
+[下载 Windows x64 软件](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software/windows/GTLP-Studio.exe) · [下载案例包](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software/examples/quick-start.zip) · [完整源码和数据](https://github.com/Freedom-heart/gtlp_doe/archive/refs/heads/software.zip) · [安装与运行](docs/running.md)
 
 ## 用实测标定设计圆环光场
 

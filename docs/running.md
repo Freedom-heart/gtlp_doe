@@ -4,7 +4,7 @@
 
 ## Windows 免安装版
 
-[下载 Windows x64 单文件 EXE](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/release/gtlp-1.0/windows/GTLP-Studio.exe) · [快速体验数据](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/release/gtlp-1.0/examples/quick-start.zip) · [完整分支 ZIP](https://github.com/Freedom-heart/gtlp_doe/archive/refs/heads/release/gtlp-1.0.zip)
+[下载 Windows x64 单文件 EXE](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software/windows/GTLP-Studio.exe) · [快速体验数据](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software/examples/quick-start.zip) · [完整分支 ZIP](https://github.com/Freedom-heart/gtlp_doe/archive/refs/heads/software.zip)
 
 将 [Windows x64 EXE](../windows/README.md) 放在本地可写目录，直接双击。首次启动需要解包运行库，请稍等。文件未做数字签名，可从 [windows](../windows) 核对 SHA-256。点击左侧栏切换工具，各页独立选择输入文件，防止混用不同批次。长任务可在后台运行，进度与结果会显示在相关页面。
 
