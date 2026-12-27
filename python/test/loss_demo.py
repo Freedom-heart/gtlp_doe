@@ -19,7 +19,7 @@ def compare(output):
     with (output/"metrics.csv").open("w",newline="",encoding="utf-8-sig") as fp:
         table = csv.writer(fp)
         keys = ["mse","rrmsd","energy","total"]
-        table.writerow(["mode","expression","step","first_loss","best_loss",*keys])
+        table.writerow(["mode","expression","step","first_loss","best_float_loss","verified_loss","quantization_delta",*keys])
         with TemporaryDirectory() as tmp:
             for i,mode in enumerate(PRESETS):
                 loss = Loss(mode)
@@ -29,7 +29,7 @@ def compare(output):
                 opt = meta["optimization"]
                 values = [sum(p[key] for p in meta["planes"])/len(planes) for key in keys]
                 table.writerow([mode,loss.expression,opt["best_step"],opt["loss_history"][0],
-                                opt["verified_loss"],*values])
+                                opt["best_loss"],opt["verified_loss"],opt["quantization_delta"],*values])
                 (output/f"loss_{i+1}.csv").write_bytes((root/"loss.csv").read_bytes())
                 print(summary,flush=True)
 

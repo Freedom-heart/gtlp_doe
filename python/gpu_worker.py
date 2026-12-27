@@ -64,26 +64,23 @@ def solve(folder,device,report=None,cancel=None):
         return score.item(),sample_phase(height,scale) if capture else None
     for i in range(steps+1):
         adam.zero_grad(set_to_none=True)
-        candidate = gray.detach() if ideal else gray.detach().round()
         capture = interval and (i%interval==0 or i==steps)
-        score,frame = evaluate(gray if ideal else candidate,ideal and i<steps,capture)
+        score,frame = evaluate(gray,i<steps,capture)
         if not np.isfinite(score):
             raise ValueError("non-finite loss")
         if score<minimum:
-            minimum,best = score,candidate.clone()
+            minimum,best = score,gray.detach().clone()
         if report:
             report(i,score,frame)
         if i==steps:
             break
-        if not ideal:
-            evaluate(gray,True)
         adam.step()
         with torch.no_grad():
             if ideal:
                 gray.remainder_(2*np.pi)
             else:
                 gray.clamp_(0,255)
-    return best.cpu().numpy().astype("<f4" if ideal else "uint8")
+    return best.cpu().numpy().astype("<f4",copy=False)
 
 
 if __name__=="__main__":

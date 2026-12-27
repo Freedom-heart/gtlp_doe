@@ -83,7 +83,7 @@ class LossTest(unittest.TestCase):
             best,scores = optimize(self.proc,self.initial,self.plane,self.targets,7,5,
                                   criterion=criterion,monitor=record,interval=3)
             self.assertEqual(list(frames),[0,3,6,7])
-            phase = sample_phase(self.proc.height(np.rint(self.initial)),Plane(650,0).scale)
+            phase = sample_phase(self.proc.height(self.initial),Plane(650,0).scale)
             np.testing.assert_equal(frames[0],phase)
             local,_ = objective(self.proc,best,self.plane,self.targets,self.ops,False,criterion)
             self.assertAlmostEqual(min(scores),local)

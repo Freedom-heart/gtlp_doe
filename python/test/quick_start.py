@@ -39,7 +39,9 @@ SSH 指令示例  ssh -p 2222 user@node@gpu.example.com
 
 优化与损失复核
 在「目标与损失」中设置 MSE、RRMSD、目标区域能量或自定义组合。默认 MSE，目标均值 50%。
-点击「开始优化」，可在「迭代监视」查看每步损失和 650 nm 相位缩略图。结果文件夹保存 loss.csv。
+点击「开始优化」，可在「迭代监视」查看每步浮点损失和 650 nm 相位缩略图。结果文件夹保存 loss.csv。
+直写结束后只量化一次，simulation.json 中 quantization_delta 等于 8 位复算损失减去最佳浮点损失。
+04-optics 下的 planes.csv 比较多波长、单色多面、逐项配对和全部组合，nm_mm 一列按波长/距离列出各面。
 loss-comparison 下提供同一组 0920 实测标定和六张合成目标图的测试指标和损失记录。
 复现时使用 04-optics 的曝光图和两份 MAT，pitch 填 0.5，L 留空。勾选优化曝光 BMP。
 按 05-point 的照明与组合设置添加 6 张目标，选 30 步、学习率 1、目标均值和区域能量各 50%。
@@ -76,5 +78,6 @@ if __name__ == "__main__":
         for f in sorted((data/"point").rglob("*")):
             if f.is_file():
                 out.write(f,"05-point/"+f.relative_to(data/"point").as_posix())
+        out.write(data/"planes.csv","04-optics/planes.csv")
         for f in sorted((data/"loss").glob("*.csv")):
             out.write(f,"loss-comparison/"+f.name)

@@ -11,7 +11,7 @@ import tkinter as tk
 from tkinter import filedialog,ttk
 import numpy as np
 from PIL import Image,ImageTk,ImageOps
-from optics import Plane,Ideal,illumination,Process,kernel,method,optimize,propagate
+from optics import Plane,Ideal,illumination,Process,kernel,method,optimize,phasor,propagate
 from ssh_ui import RemotePanel
 from losses import Loss,PRESETS
 from live_ui import Monitor
@@ -105,6 +105,9 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             dose,history,device = remote_optimize(login,proc,dose,planes,images,steps,rate,cancel,progress,criterion,monitor,interval)
         else:
             dose,history = optimize(proc,dose,planes,images,steps,rate,cancel,progress,criterion,monitor,interval)
+        if not ideal:
+            # Quantize once. All exported maps and metrics use these exact BMP pixels.
+            dose = np.rint(dose).astype(np.uint8)
     height = proc.height(dose)
     root.mkdir(exist_ok=True,parents=True)
     metadata = dict(shape=list(dose.shape),pitch_um=pitch,L_mm=cols*pitch/1000,
@@ -116,10 +119,10 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
                         input_bmp=Path(bmp).name,pattern_id=proc.gt.pattern_id)
     if steps:
         if criterion.mode=="MSE":
-            metadata["phase_mse" if ideal else "rounded_mse"] = history
+            metadata["phase_mse" if ideal else "float_mse"] = history
         metadata["optimization"] = dict(steps=steps,learning_rate=rate,mode=criterion.mode,
             expression=criterion.expression,energy_goal=criterion.goal,preview_interval=interval,
-            loss_history=history,best_loss=min(history),
+            loss_history=history,best_loss=min(history),loss_domain="phase" if ideal else "float_gray",
             targets=[Path(t).name for t in targets],target_mean=criterion.target_mean,
             best_step=int(np.argmin(history)))
         if criterion.mode=="MSE":
@@ -143,7 +146,7 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             phase = height*p.scale
             if progress:
                 progress(f"正在复算观测面 {i}/{len(planes)} · {describe(p)}")
-            u = propagate(illumination(dose.shape,pitch,p)*np.exp(1j*phase),kernel(dose.shape,pitch,p))
+            u = propagate(illumination(dose.shape,pitch,p)*phasor(phase),kernel(dose.shape,pitch,p))
             intensity = abs(u)**2
             prefix = f"{i:02d}_"
             save_map(dest,prefix+"phase_rad",phase,("#271649","#ffcf71"))
@@ -158,6 +161,8 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             verified = float(np.mean([m["loss"] for m in metadata["planes"]]))
             metadata["optimization"]["verified_loss"] = verified
             metadata["optimization"]["verified_mse"] = float(np.mean([m["mse"] for m in metadata["planes"]]))
+            if not ideal:
+                metadata["optimization"]["quantization_delta"] = verified - min(history)
         (dest/"simulation.json").write_text(json.dumps(metadata,indent=2,ensure_ascii=False,allow_nan=False),encoding="utf-8")
         files = list(dest.iterdir())
         if any((root/path.name).exists() for path in files):
@@ -168,8 +173,11 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             path.rename(root/path.name)
     summary = f"{cols} × {rows} px   ·   高度 {height.min():.4g}～{height.max():.4g} μm   ·   L = {cols*pitch/1000:g} mm"
     if history:
-        title = "相位设计" if ideal else "8 位曝光"
-        summary += f"   ·   {title} {criterion.mode} {history[0]:.5g} → {verified:.5g}"
+        if ideal:
+            summary += f"   ·   相位设计 {criterion.mode} {history[0]:.5g} → {verified:.5g}"
+        else:
+            summary = (f"{cols} × {rows} px · {criterion.mode} 初始 {history[0]:.5g} → 浮点最佳 {min(history):.5g}"
+                       f" → 8 位 {verified:.5g}（Δ {verified-min(history):+.3g}）")
     return root,previews,summary
 
 
@@ -455,7 +463,7 @@ class SimulationPage(Page):
         self.stop.state(["!disabled"])
         if steps:
             self.tabs[3].configure(state="normal")
-            self.monitor.reset(steps,criterion.mode,("SSH · "+login.device) if login else "本机 CPU",interval)
+            self.monitor.reset(steps,criterion.mode if ideal else "浮点灰度 · "+criterion.mode,("SSH · "+login.device) if login else "本机 CPU",interval)
             self.section(3)
         return lambda:simulate(*inputs,planes,pitch,length,paths,steps,rate,self.cancel,size,login,
                                lambda text:setattr(self,"note",text),criterion,self.monitor.receive,interval)

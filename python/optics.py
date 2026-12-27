@@ -1,5 +1,6 @@
 """Scalar diffraction and differentiable exposure. Lengths in µm except where named."""
 from dataclasses import dataclass
+import sys
 import numpy as np
 from scipy import fft
 from scipy.special import expit
@@ -32,6 +33,16 @@ class Plane:
         return 2*np.pi*(self.n-1)*1000/self.nm
 
 
+def phasor(angle):
+    """Unit complex field. Some Windows compatibility runtimes lack cexp."""
+    if sys.platform == "win32":
+        result = np.empty_like(angle, dtype=np.result_type(angle, np.complex64))
+        np.cos(angle, out=result.real)
+        np.sin(angle, out=result.imag)
+        return result
+    return np.exp(1j*angle)
+
+
 def illumination(shape,pitch,plane):
     """Unit amplitude, endpoint-inclusive coordinates as in the point-source notebook."""
     if plane.source_mm is None:
@@ -41,7 +52,7 @@ def illumination(shape,pitch,plane):
     # Remove constant piston. Rationalization avoids loss of precision at large d1.
     rr = y[:,None]+x
     opd = rr/(np.sqrt(rr+z*z)+z)
-    return np.exp((2j*np.pi*1000/plane.nm)*opd)
+    return phasor((2*np.pi*1000/plane.nm)*opd)
 
 
 class Ideal:
@@ -81,9 +92,9 @@ def kernel(shape,pitch,plane):
         if rsc:
             r = np.sqrt(rr+z*z)
             ik = 1j*np.sign(z)*k
-            result[block] = abs(z)/(2*np.pi*r*r)*(1/r-ik)*np.exp(ik*r)
+            result[block] = abs(z)/(2*np.pi*r*r)*(1/r-ik)*phasor(ik.imag*r)
         else:
-            result[block] = np.exp(1j*z*np.sqrt(np.maximum(k*k-rr,0)))
+            result[block] = phasor(z*np.sqrt(np.maximum(k*k-rr,0)))
     if rsc:
         result = fft.fft2(fft.fftshift(result),overwrite_x=True)
         norm = abs(result[0,0])
@@ -172,7 +183,7 @@ def objective(process,dose,planes,targets,operators,gradient=True,criterion=Loss
         else:
             H = saved if saved is not None else kernel(process.shape,process.pitch,plane)
             source = illumination(process.shape,process.pitch,plane)
-        field = source*np.exp(1j*height*plane.scale)
+        field = source*phasor(height*plane.scale)
         out = propagate(field,H)
         value,error = criterion.numpy(abs(out)**2,target,gradient)
         loss += value
@@ -194,7 +205,7 @@ def objective(process,dose,planes,targets,operators,gradient=True,criterion=Loss
 
 
 def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None,criterion=Loss(),monitor=None,interval=5):
-    """Projected Adam. Compare actual rounded exposures, including the initial BMP."""
+    """Projected Adam. Return the best floating design; export handles quantization."""
     if steps<1 or not np.isfinite(rate) or rate<=0:
         raise ValueError("优化迭代次数和学习率必须为正。")
     if interval<1:
@@ -211,22 +222,19 @@ def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None
     for i in range(steps+1):
         if cancel and cancel.is_set():
             raise ValueError("已停止优化。")
-        pixels = dose.copy() if ideal else np.rint(dose).astype(np.uint8)
         frame = []
         capture = monitor is not None and (i%interval==0 or i==steps)
-        score,grad = objective(process,pixels,planes,targets,ops,ideal and i<steps,criterion,
+        score,grad = objective(process,dose,planes,targets,ops,i<steps,criterion,
                                (lambda h:frame.append(sample_phase(h,scale))) if capture else None)
         if monitor:
             monitor(i,float(score),frame[0] if frame else None)
         history.append(float(score))
         if score<best_loss:
-            best,best_loss = pixels,score
+            best,best_loss = dose.copy(),score
         if progress:
             progress(f"迭代 {i}/{steps}    {criterion.mode} {score:.6g}    最佳 {best_loss:.6g}")
         if i==steps:
             break
-        if not ideal:
-            _,grad = objective(process,dose,planes,targets,ops,criterion=criterion)
         m,v = .9*m+.1*grad,.999*v+.001*grad**2
         dose -= rate*(m/(1-.9**(i+1)))/(np.sqrt(v/(1-.999**(i+1)))+eps)
         if ideal:

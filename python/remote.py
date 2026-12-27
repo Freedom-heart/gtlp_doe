@@ -122,6 +122,8 @@ if size:
 
 
 def package(fp,proc,initial,planes,targets,steps,rate,criterion=Loss(),interval=0):
+    if not planes or len(planes)!=len(targets):
+        raise ValueError("每个观测面需提供一张目标强度图。")
     job = dict(pitch=proc.pitch,criterion=asdict(criterion),preview_every=interval,planes=[asdict(p) for p in planes],steps=steps,rate=rate)
     with zipfile.ZipFile(fp,"w") as archive:
         def add(name,data):
@@ -211,7 +213,7 @@ def exchange(login,fp=None,size=0,shape=None,ideal=False,steps=0,cancel=None,pro
                 monitor(i,history[-1],frame)
             if progress:
                 progress(f"{info} · {i}/{steps} · {mode} {history[-1]:.6g} · 最佳 {best_score:.6g}")
-        dtype = np.dtype("<f4" if ideal else "uint8")
+        dtype = np.dtype("<f4")
         expected = int(np.prod(shape))*dtype.itemsize
         if line()!=f"RESULT {expected}":
             raise ValueError("远端返回尺寸不符。")
@@ -219,8 +221,9 @@ def exchange(login,fp=None,size=0,shape=None,ideal=False,steps=0,cancel=None,pro
         if len(data)!=expected or channel.recv_exit_status()!=0:
             raise ValueError("远端结果不完整，请重新运行。")
         best = np.frombuffer(data,dtype).reshape(shape)
-        if not np.isfinite(best).all() or (ideal and (best.min()<0 or best.max()>2*np.pi+1e-6)):
-            raise ValueError("远端相位无效。")
+        limit = 2*np.pi+1e-6 if ideal else 255
+        if not np.isfinite(best).all() or best.min()<0 or best.max()>limit:
+            raise ValueError("远端返回的相位或曝光灰度无效。")
         return best,history,info
     finally:
         done.set()
