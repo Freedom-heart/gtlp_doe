@@ -14,3 +14,16 @@
 | 重新生成快速体验数据包 | `python python/test/quick_start.py` |
 
 批处理脚本使用 `python/install.bat` 创建的环境。其他示例输出写入 `outputs/`，还原的 GT 保存在 `examples/0920/measurements/`。模拟测量仅用于检查程序。
+
+## 光场优化案例
+
+从仓库根目录运行，使用新的输出目录。圆环和三色脚本使用随仓库提供的数据，运行这些脚本无需登录服务器。运行 Notebook 与自动微分对照测试还需安装 PyTorch。
+
+| 要验证的功能 | 复现命令 | 关键结果 |
+| --- | --- | --- |
+| 用 0920 标定把光强目标反传到曝光灰度 | `python python/test/optics_demo.py outputs/optics` | [初始图及最优 BMP](result/optics)，30 步 MSE 从 0.34685 降至 0.01185 |
+| 多波长、双平面共用一张理想相位图 | `python python/test/point_demo.py outputs/point` | [6 张目标与相位结果](result/point)，100 步平均 MSE 约 0.59104 |
+| 同一 8 位输入用四种不同损失训练 | `python python/test/loss_demo.py outputs/loss` | [metrics.csv](result/loss/metrics.csv) 的各面平均值及 [4 组评分记录](result/loss) |
+| 检查训练梯度与量化后选图 | `python -m unittest discover -s python/test -p "test_loss.py" -v` | [有限差分、自动微分与输出复算测试](test_loss.py) |
+
+[实现推导与可运行的 PyTorch 循环](../../docs/optimization.md) · [多面训练 Notebook](optimize_gtlp.ipynb) · [远程 GPU 验收](../../docs/running.md#ssh-云端-gpu)
