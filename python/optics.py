@@ -1,5 +1,5 @@
 """Scalar diffraction and differentiable exposure. Lengths in µm except where named."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import sys
 import numpy as np
 from scipy import fft
@@ -14,10 +14,16 @@ class Plane:
     mm: float
     index: float = None
     source_mm: float = None
+    fwhm: float = 0.
 
     def __post_init__(self):
         if not np.isfinite([self.nm,self.mm]).all() or self.nm<=0:
             raise ValueError("波长须为正，传播距离须为有限值。")
+        if not np.isfinite(self.fwhm) or self.fwhm<0 or self.fwhm>=2*self.nm:
+            raise ValueError("FWHM 必须非负且小于中心波长的两倍。")
+        if self.fwhm:
+            for sign in (-1,1):
+                replace(self,nm=self.nm+sign*self.fwhm/2,fwhm=0.)
         if self.source_mm is not None and (not np.isfinite(self.source_mm) or self.source_mm<=0):
             raise ValueError("点光源到 DOE 的距离 d₁ 须为正。")
         if not np.isfinite(self.n) or self.n<=1:
@@ -31,6 +37,50 @@ class Plane:
     @property
     def scale(self):
         return 2*np.pi*(self.n-1)*1000/self.nm
+
+
+def sampled_planes(planes,rng):
+    """Truncate at half maximum. Share each draw across distances of one laser."""
+    offsets = {}
+    sampled = []
+    for p in planes:
+        if not p.fwhm:
+            sampled.append(p)
+            continue
+        key = p.nm,p.fwhm
+        if key not in offsets:
+            sigma = p.fwhm/np.sqrt(8*np.log(2))
+            while True:
+                delta = rng.normal(0.,sigma)
+                if abs(delta)<=p.fwhm/2:
+                    offsets[key] = delta
+                    break
+        sampled.append(replace(p,nm=p.nm+offsets[key],fwhm=0.))
+    return sampled
+
+
+def spectrum(p):
+    """Nine-node composite Simpson rule for the truncated Gaussian power spectrum."""
+    if not p.fwhm:
+        return [(p,1.)]
+    x = np.linspace(-.5,.5,9)
+    weights = np.exp(-4*np.log(2)*x*x)*[1,4,2,4,2,4,2,4,1]
+    return [(replace(p,nm=float(p.nm+p.fwhm*t),fwhm=0.),float(w))
+            for t,w in zip(x,weights/weights.sum())]
+
+
+def spectral_intensity(height,pitch,p,cancel=None):
+    result = None
+    for q,w in spectrum(p):
+        if cancel and cancel.is_set():
+            raise ValueError("已停止模拟。")
+        field = illumination(height.shape,pitch,q)*phasor(height*q.scale)
+        intensity = abs(propagate(field,kernel(height.shape,pitch,q)))**2
+        if result is None:
+            result = intensity*w
+        else:
+            result += intensity*w
+    return result
 
 
 def phasor(angle):
@@ -205,17 +255,19 @@ def objective(process,dose,planes,targets,operators,gradient=True,criterion=Loss
 
 
 def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None,criterion=Loss(),monitor=None,interval=5):
-    """Projected Adam. Return the best floating design; export handles quantization."""
+    """Projected Adam. Select the last step under jitter, otherwise minimum loss."""
     if steps<1 or not np.isfinite(rate) or rate<=0:
         raise ValueError("优化迭代次数和学习率必须为正。")
     if interval<1:
         raise ValueError("相位预览间隔须至少为 1 步。")
     scale = Plane(650,0,planes[0].index).scale
     dose = initial.astype(float)
+    jitter = any(p.fwhm for p in planes)
+    rng = np.random.default_rng(1227)
     cache = dose.size*len(planes)<=2_000_000
     ideal = isinstance(process,Ideal)
     ops = [(kernel(dose.shape,process.pitch,p),illumination(dose.shape,process.pitch,p))
-           if cache else None for p in planes]
+           if cache and not p.fwhm else None for p in planes]
     eps = 1e-8 if ideal else 1e-12
     m,v,best_loss = 0.,0.,np.inf
     history = []
@@ -224,7 +276,8 @@ def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None
             raise ValueError("已停止优化。")
         frame = []
         capture = monitor is not None and (i%interval==0 or i==steps)
-        score,grad = objective(process,dose,planes,targets,ops,i<steps,criterion,
+        active = sampled_planes(planes,rng) if jitter else planes
+        score,grad = objective(process,dose,active,targets,ops,i<steps,criterion,
                                (lambda h:frame.append(sample_phase(h,scale))) if capture else None)
         if monitor:
             monitor(i,float(score),frame[0] if frame else None)
@@ -232,7 +285,8 @@ def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None
         if score<best_loss:
             best,best_loss = dose.copy(),score
         if progress:
-            progress(f"迭代 {i}/{steps}    {criterion.mode} {score:.6g}    最佳 {best_loss:.6g}")
+            status = "抽样 " + " / ".join(f"{nm:.2f}" for nm in dict.fromkeys(p.nm for p in active)) + " nm" if jitter else f"最佳 {best_loss:.6g}"
+            progress(f"迭代 {i}/{steps}    {criterion.mode} {score:.6g}    {status}")
         if i==steps:
             break
         m,v = .9*m+.1*grad,.999*v+.001*grad**2
@@ -241,4 +295,5 @@ def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None
             np.remainder(dose,2*np.pi,out=dose)
         else:
             np.clip(dose,0,255,out=dose)
-    return best,history
+    # A low loss from one lucky wavelength does not rank different designs.
+    return (dose if jitter else best),history

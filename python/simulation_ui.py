@@ -12,14 +12,14 @@ import tkinter as tk
 from tkinter import filedialog,ttk
 import numpy as np
 from PIL import Image,ImageTk,ImageOps
-from optics import Plane,Ideal,illumination,Process,kernel,method,optimize,phasor,propagate
+from optics import Plane,Ideal,Process,method,optimize,spectrum,spectral_intensity,sampled_planes
 from ssh_ui import RemotePanel
 from losses import Loss,PRESETS
 from live_ui import Monitor
 from widgets import BG,CARD,NAV,font,EDGE,Page,card,row,label,field,file_row,number,MUTED,TEAL
 
 
-def planes_for(waves,distances,index,sources=None,product=False):
+def planes_for(waves,distances,index,sources=None,product=False,fwhm=0.):
     def parse(s):
         return [float(v) for v in re.split(r"[,，;；\s]+",s.strip())]
     try:
@@ -28,16 +28,17 @@ def planes_for(waves,distances,index,sources=None,product=False):
     except ValueError:
         raise ValueError("波长和距离请填数值，多个值用空格隔开。")
     if product:
-        return [Plane(a,b,index,c) for a,c,b in itertools.product(w,d,z)]
+        return [Plane(a,b,index,c,fwhm) for a,c,b in itertools.product(w,d,z)]
     count = max(map(len,(w,d,z)))
     if any(len(v) not in (1,count) for v in (w,d,z)):
         raise ValueError("配对模式下各栏数量应相同，单值可共用。需要交叉组合时请选择全部组合。")
-    return [Plane(w[i%len(w)],z[i%len(z)],index,d[i%len(d)]) for i in range(count)]
+    return [Plane(w[i%len(w)],z[i%len(z)],index,d[i%len(d)],fwhm) for i in range(count)]
 
 
 def describe(p):
     source = "平面波" if p.source_mm is None else f"d₁ {p.source_mm:g} mm"
-    return f"{p.nm:g} nm · {source} · d₂ {p.mm:g} mm"
+    band = f" ± {p.fwhm/2:g}" if p.fwhm else ""
+    return f"{p.nm:g}{band} nm · {source} · d₂ {p.mm:g} mm"
 
 
 def save_map(folder,name,data,colors,arrays=True):
@@ -73,10 +74,46 @@ def block_match(dose):
     return float(np.mean((a==dose[::2,1::2]) & (a==dose[1::2,::2]) & (a==dose[1::2,1::2])))
 
 
+def read_target(path,size):
+    if Path(path).suffix.lower()==".npy":
+        a = np.load(path,allow_pickle=False)
+        if (a.ndim!=2 or a.dtype.kind not in "fiu" or not a.size or
+                not np.isfinite(a).all() or a.min()<0 or a.max()==0):
+            raise ValueError("目标 NPY 应为二维、非负、有限且非全黑的光强。")
+        a = a.astype(float)
+        if a.shape==size[::-1]:
+            return a
+        image = Image.fromarray((a/a.max()).astype(np.float32))
+        return np.maximum(np.asarray(image.resize(size,Image.Resampling.LANCZOS)),0.)
+    with Image.open(path) as im:
+        return np.asarray(im.convert("L").resize(size,Image.Resampling.LANCZOS))
+
+
+def linewidth_controls(owner,box):
+    owner.jitter = tk.BooleanVar(value=False)
+    owner.fwhm = tk.StringVar(value="20")
+    line = row(box)
+    ttk.Checkbutton(line,text="波长扰动",variable=owner.jitter).pack(side="left",padx=(0,10))
+    entry = field(line,"FWHM (nm)",owner.fwhm,6)
+    label(line,"范围 ±FWHM/2，输出平均光强和中心波长相位",12,MUTED).pack(side="left")
+    def update(*_):
+        entry.configure(state="normal" if owner.jitter.get() else "disabled")
+    owner.jitter.trace_add("write",update)
+    update()
+
+
+def linewidth(owner):
+    if not owner.jitter.get():
+        return 0.
+    width = number(owner.fwhm,"FWHM")
+    if not np.isfinite(width) or width<=0:
+        raise ValueError("请填写正数 FWHM，单位 nm。")
+    return width
+
+
 def verify_metrics(intensity,path,mean):
     rows,cols = intensity.shape
-    with Image.open(path) as im:
-        target = np.asarray(im.convert("L").resize((cols,rows),Image.Resampling.LANCZOS))
+    target = read_target(path,(cols,rows))
     if not target.any():
         raise ValueError("目标图不能全黑。")
     # Accumulate in strips to avoid keeping multiple full floating target arrays.
@@ -101,6 +138,7 @@ def verify_metrics(intensity,path,mean):
 def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,rate=1.,cancel=None,
              ideal_size=None,login=None,progress=None,criterion=Loss(),monitor=None,interval=5,
              *,verify=False,repeat=1,arrays=True):
+    jitter = any(p.fwhm for p in planes)
     ideal = ideal_size is not None
     if verify and (steps or ideal or login):
         raise ValueError("剂量验证只做本机前向预测，不执行优化。")
@@ -147,8 +185,7 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             raise ValueError("按观测面顺序逐行填写目标图片路径，每面一张。")
         images = []
         for path in targets:
-            with Image.open(path) as im:
-                target = np.asarray(im.convert("L").resize((cols,rows),Image.Resampling.LANCZOS),float)
+            target = read_target(path,(cols,rows)).astype(float)
             if not target.any():
                 raise ValueError("目标图不能全黑。")
             if "energy" in criterion.names and np.ptp(target)==0:
@@ -189,6 +226,11 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             best_step=int(np.argmin(history)))
         if criterion.mode=="MSE":
             metadata["optimization"]["best_mse"] = min(history)
+        if jitter:
+            info = metadata["optimization"]
+            info.update(export_step=steps,selection="last",seed=1227)
+            for key in ("best_step","best_mse","best_loss"):
+                info.pop(key,None)
     previews = []
     with TemporaryDirectory(dir=root) as tmp:
         dest = Path(tmp)
@@ -199,8 +241,14 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
         if steps:
             with (dest/"loss.csv").open("w",encoding="utf-8-sig",newline="") as f:
                 writer = csv.writer(f)
-                writer.writerow(["step","loss","best_loss"])
-                writer.writerows(zip(range(len(history)),history,np.minimum.accumulate(history)))
+                if jitter:
+                    writer.writerow(["step","loss"]+[f"nm_{k+1}" for k in range(len(planes))])
+                    rng = np.random.default_rng(1227)
+                    for k,value in enumerate(history):
+                        writer.writerow([k,value]+[q.nm for q in sampled_planes(planes,rng)])
+                else:
+                    writer.writerow(["step","loss","best_loss"])
+                    writer.writerows(zip(range(len(history)),history,np.minimum.accumulate(history)))
         save_map(dest,"height_um",height,("#102441","#50e6cc"),arrays)
         for i,p in enumerate(planes,1):
             if cancel and cancel.is_set():
@@ -208,8 +256,7 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             phase = height*p.scale
             if progress:
                 progress(f"正在复算观测面 {i}/{len(planes)} · {describe(p)}")
-            u = propagate(illumination(dose.shape,pitch,p)*phasor(phase),kernel(dose.shape,pitch,p))
-            intensity = abs(u)**2
+            intensity = spectral_intensity(height,pitch,p,cancel)
             prefix = f"{i:02d}_"
             save_map(dest,prefix+"phase_rad",phase,("#271649","#ffcf71"),arrays)
             save_map(dest,prefix+"intensity",intensity,("black","white"),arrays)
@@ -219,7 +266,10 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
                 metrics.update(target=Path(targets[i-1]).name,**criterion.numpy(intensity,target,False,True))
             elif verify and targets:
                 metrics.update(verify_metrics(intensity,targets[i-1],criterion.target_mean))
-            del u,phase,intensity
+            if p.fwhm:
+                metrics["spectrum_nm_weight"] = [[q.nm,w] for q,w in spectrum(p)]
+                metrics["phase_nm"] = p.nm
+            del phase,intensity
             metadata["planes"].append(metrics)
             previews.append((f"{i} · {describe(p)} · "+metrics["method"],prefix))
         if verify and targets:
@@ -228,7 +278,7 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             verified = float(np.mean([m["loss"] for m in metadata["planes"]]))
             metadata["optimization"]["verified_loss"] = verified
             metadata["optimization"]["verified_mse"] = float(np.mean([m["mse"] for m in metadata["planes"]]))
-            if not ideal:
+            if not ideal and not jitter:
                 metadata["optimization"]["quantization_delta"] = verified - min(history)
         (dest/"simulation.json").write_text(json.dumps(metadata,indent=2,ensure_ascii=False,allow_nan=False),encoding="utf-8")
         files = list(dest.iterdir())
@@ -239,7 +289,9 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
         for path in files:
             path.rename(root/path.name)
     summary = f"{cols} × {rows} px   ·   高度 {height.min():.4g}～{height.max():.4g} μm   ·   L = {cols*pitch/1000:g} mm"
-    if history:
+    if history and jitter:
+        summary = f"导出第 {steps} 步 · 光谱平均光强 {criterion.mode} {verified:.6g}"
+    elif history:
         if ideal:
             summary += f"   ·   相位设计 {criterion.mode} {history[0]:.5g} → {verified:.5g}"
         else:
@@ -300,12 +352,13 @@ class SimulationPage(Page):
         line = row(box)
         field(line,"波长 (nm)",self.wave,18)
         field(line,"DOE → 屏  d₂ (mm)",self.z,18)
+        linewidth_controls(self,box)
         line = row(box)
         ttk.Checkbutton(line,text="全部组合",variable=self.product).pack(side="left")
         label(line,"  默认逐项配对，单值共用。多值用空格分隔。pitch 和 L 可任选一项。",12,MUTED).pack(side="left")
         self.plan = label(box,size=12,color=TEAL,justify="left",wraplength=735)
         self.plan.pack(anchor="w")
-        for v in (self.source,self.wave,self.z,self.d1,self.product):
+        for v in (self.source,self.wave,self.z,self.d1,self.product,self.jitter,self.fwhm):
             v.trace_add("write",self.recipe)
         self.recipe()
         self.inverse = tk.BooleanVar()
@@ -324,7 +377,7 @@ class SimulationPage(Page):
         ttk.Button(line,text="清空",command=lambda:self.paths.delete("1.0","end")).pack(side="left",padx=8)
         self.count = label(line,size=13,color=TEAL,bold=True)
         self.count.pack(side="right")
-        label(line,"按观测面顺序，每行一张图片",12,MUTED).pack(side="left",padx=6)
+        label(line,"按观测面顺序，每行一张图或 NPY",12,MUTED).pack(side="left",padx=6)
         paths_area = row(targetbox,0)
         self.paths = tk.Text(paths_area,height=4,width=42,wrap="none",bg="#f6f9fc",
                              padx=10,pady=6,bd=0,highlightthickness=1,highlightbackground=EDGE,font=font(12))
@@ -425,7 +478,7 @@ class SimulationPage(Page):
 
     def planes(self,index=None):
         return planes_for(self.wave.get(),self.z.get(),index,
-                          self.d1.get() if self.source.get()!="平面波" else None,self.product.get())
+                          self.d1.get() if self.source.get()!="平面波" else None,self.product.get(),linewidth(self))
 
     def recipe(self,*_):
         try:
@@ -496,7 +549,7 @@ class SimulationPage(Page):
         super().error(exc)
 
     def add(self):
-        paths = filedialog.askopenfilenames(filetypes=[("目标光强","*.png *.jpg *.bmp *.tif *.tiff")])
+        paths = filedialog.askopenfilenames(filetypes=[("目标光强","*.png *.jpg *.bmp *.tif *.tiff *.npy")])
         for path in paths:
             if self.paths.get("1.0","end-1c") and self.paths.get("end-2c","end-1c")!="\n":
                 self.paths.insert("end","\n")
@@ -540,6 +593,8 @@ class SimulationPage(Page):
         if steps:
             self.tabs[3].configure(state="normal")
             self.monitor.reset(steps,criterion.mode if ideal else "浮点灰度 · "+criterion.mode,("SSH · "+login.device) if login else "本机 CPU",interval)
+            if any(p.fwhm for p in planes):
+                self.monitor.info.configure(text="各步随机抽取波长，最低损失仅供参考。导出最后一步，按光谱加权复算光强。")
             self.section(3)
         return lambda:simulate(*inputs,planes,pitch,length,paths,steps,rate,self.cancel,size,login,
                                lambda text:setattr(self,"note",text),criterion,self.monitor.receive,interval)

@@ -5,7 +5,7 @@ import select
 from pathlib import Path
 import numpy as np
 import torch
-from optics import Plane, Ideal
+from optics import Plane, Ideal, sampled_planes
 from losses import Loss,sample_phase
 from torch_process import DirectWrite, Observation
 
@@ -30,13 +30,16 @@ def solve(folder,device,report=None,cancel=None):
     cache = device
     if device.type=="cuda" and gray.numel()*len(planes)*44 > torch.cuda.mem_get_info(device)[0]*.45:
         cache = torch.device("cpu")
+    jitter = any(p.fwhm for p in planes)
+    rng = np.random.default_rng(1227)
     views = []
     for i,p in enumerate(planes):
         if cancel and cancel():
             raise InterruptedError("cancelled")
-        view = Observation(process,p)
-        view.source = view.source.to(dtype=torch.complex64,device=cache)
-        view.H = view.H.to(dtype=torch.complex64,device=cache)
+        view = None if p.fwhm else Observation(process,p)
+        if view is not None:
+            view.source = view.source.to(dtype=torch.complex64,device=cache)
+            view.H = view.H.to(dtype=torch.complex64,device=cache)
         target = torch.from_numpy(np.load(folder/f"t{i}.npy")).to(cache,torch.float32)
         mask = None
         if "energy" in criterion.names:
@@ -49,9 +52,14 @@ def solve(folder,device,report=None,cancel=None):
             height = height_of(x)
             leaf = height.detach().requires_grad_(backward)
             score = x.new_zeros(())
-            for view,target,mask in views:
+            active = sampled_planes(planes,rng) if jitter else planes
+            for p,(view,target,mask) in zip(active,views):
                 if cancel and cancel():
                     raise InterruptedError("cancelled")
+                if view is None:
+                    view = Observation(process,p)
+                    view.H = view.H.to(torch.complex64)
+                    view.source = view.source.to(torch.complex64)
                 view.to(device)
                 loss = criterion.tensor(view(leaf),target.to(device),
                                         mask.to(device) if mask is not None else None)/len(views)
@@ -80,6 +88,8 @@ def solve(folder,device,report=None,cancel=None):
                 gray.remainder_(2*np.pi)
             else:
                 gray.clamp_(0,255)
+    if jitter:
+        best = gray.detach()
     return best.cpu().numpy().astype("<f4",copy=False)
 
 

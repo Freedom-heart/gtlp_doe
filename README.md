@@ -4,6 +4,10 @@ GTLP Studio 用实测的灰度–深度关系（GT）和空间频率响应（LP�
 
 [下载 Windows x64 软件](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software/windows/GTLP-Studio.exe) · [下载案例包](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software/examples/quick-start.zip) · [完整源码和数据](https://github.com/Freedom-heart/gtlp_doe/archive/refs/heads/software.zip) · [安装与运行](docs/running.md)
 
+## 光源线宽
+
+在「加工与光场 → 光学设置」中勾选「波长扰动」，例如选 630 nm、FWHM 20 nm，训练在 620–640 nm 内随机抽取波长，导出最后一步并按光谱加权复算光强。「验证 Dose」支持相同参数。两处都支持浮点光强 NPY 目标。[查看抽样、验证与使用说明](docs/optics.md#光源线宽与波长扰动)
+
 ## 2 mm 平面波 DOE 与 Dose 验证
 
 [下载 2 mm 案例包](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software/examples/1227-2mm.zip) · [查看结果和复算步骤](examples/1227/2mm/README.md)
@@ -54,13 +58,13 @@ flowchart TD
     I --> M
     M --> B["反向求梯度 → Adam 更新 → 限幅到 0–255"]
     B --> D
-    M --> Q["记录最低损失对应的浮点 D"]
+    M --> Q["固定波长取最低损失，波长扰动取末步"]
     Q -->|训练结束| S["取整一次，生成 8 位 optimized.bmp"]
     S --> O["按实际 BMP 灰度复算各面，报告量化误差"]
 ```
 
 - **训练**使用浮点 D，梯度从光强误差经衍射、相位、高度、GT 和 LP 传回 D。每次 Adam 更新后把 D 限制在 0～255。
-- **导出**时只对浮点损失最低的一步取整。「迭代监视」与 `loss.csv` 记录浮点损失。圆环案例的浮点 MSE 为 0.01185422，最终 BMP 复算为 0.01184546，变化为 −0.00000876。
+- **导出**时仅取整一次，固定波长下选择浮点损失最低的一步。「迭代监视」与 `loss.csv` 记录浮点损失。圆环案例的浮点 MSE 为 0.01185422，最终 BMP 复算为 0.01184546，变化为 −0.00000876。
 - **多波长、多平面**共用一张曝光图和同一份预测高度，各配置按波长、入射波和距离分别传播。默认最小化各面 MSE 的算术平均，也可选 RRMSD、目标区域能量或[自定义损失](docs/optics.md#损失函数与能量)。
 
 [完整公式、梯度实现与源码位置](docs/optimization.md) · [多平面训练 Notebook](python/test/optimize_gtlp.ipynb)

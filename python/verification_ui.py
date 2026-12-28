@@ -8,7 +8,7 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageTk
 
 from losses import Loss
-from simulation_ui import describe, planes_for, simulate
+from simulation_ui import describe, planes_for, simulate, linewidth_controls, linewidth
 from widgets import BG, CARD, MUTED, TEAL, Page, card, field, file_row, label, number, row
 
 
@@ -59,6 +59,9 @@ class Verification(Page):
         field(line,"波长 (nm)",self.wave,18)
         field(line,"传播距离 (mm)",self.z,14)
         ttk.Checkbutton(line,text="全部组合",variable=self.product).pack(side="left")
+        linewidth_controls(self,box)
+        self.fwhm.set(owner.fwhm.get())
+        self.jitter.set(owner.jitter.get())
         line = row(box)
         field(line,"点源距离 (mm)",self.d1,9)
         field(line,"折射率",self.index,7)
@@ -76,7 +79,7 @@ class Verification(Page):
         self.table.configure(yscrollcommand=bar.set)
         bar.pack(side="right",fill="y")
         self.table.pack(side="left",expand=True,fill="x")
-        for var in (self.wave,self.z,self.d1,self.product):
+        for var in (self.wave,self.z,self.d1,self.product,self.jitter,self.fwhm):
             var.trace_add("write",self.refresh)
         self.refresh()
         box = card(results,"从 8 位灰度重新计算")
@@ -145,6 +148,7 @@ class Verification(Page):
         self.pitch.set("0.5")
         self.length.set("2")
         self.repeat.set(path.name=="design_1um.bmp")
+        self.jitter.set(False)
         self.wave.set("650 520 450")
         self.z.set("30" if case=="single" else "30 50")
         self.index.set("")
@@ -157,14 +161,14 @@ class Verification(Page):
 
     def planes(self):
         return planes_for(self.wave.get(),self.z.get(),number(self.index,"折射率",True),
-                          self.d1.get().strip() or None,self.product.get())
+                          self.d1.get().strip() or None,self.product.get(),linewidth(self))
 
     def clear(self):
         self.targets.clear()
         self.refresh()
 
     def add(self):
-        self.targets.extend(filedialog.askopenfilenames(parent=self,filetypes=[("目标图","*.png *.jpg *.bmp *.tif")]))
+        self.targets.extend(filedialog.askopenfilenames(parent=self,filetypes=[("目标图","*.png *.jpg *.bmp *.tif *.npy")]))
         self.refresh()
 
     def refresh(self,*_):
