@@ -43,7 +43,8 @@ def main():
     if pin!=value:
         raise SystemExit("指纹未确认，未发送密码。")
     print("将发送 256 × 256 示例数组及加工模型参数，执行 3 步优化。")
-    verify(replace(login,fingerprint=pin,password=getpass("SSH 密码 ")))
+    verify(replace(login,fingerprint=pin,password=getpass("SSH 密码 "),
+                   continuation=lambda text:getpass(text+"\n后续口令（回车取消） ")))
 
 
 if __name__=="__main__":

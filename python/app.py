@@ -99,8 +99,9 @@ class App:
             self.scroll.pack_forget()
 
     def close(self):
-        if any(page.busy or getattr(getattr(page,"verifier",None),"busy",False) for page in self.pages):
-            messagebox.showinfo("正在保存", "请等当前任务结束后再关闭软件。")
+        if any(page.busy or getattr(getattr(page,"verifier",None),"busy",False)
+               or getattr(getattr(page,"remote",None),"checking",False) for page in self.pages):
+            messagebox.showinfo("任务进行中", "请等当前任务结束后再关闭软件。")
         else:
             self.root.destroy()
 

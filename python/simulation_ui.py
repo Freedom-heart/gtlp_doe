@@ -407,7 +407,7 @@ class SimulationPage(Page):
         self.custom = PRESETS["自定义"]
         self.mode.trace_add("write",self.set_loss)
         self.set_loss()
-        self.remote = RemotePanel(compute)
+        self.remote = RemotePanel(compute,lambda:self.busy)
         box = card(compute,"计算说明")
         label(box,"本机使用 CPU。远端运行 PyTorch 优化，回传后在本机复算。纯模拟始终在本机运行。",12,MUTED,wraplength=680,justify="left").pack(anchor="w")
         self.monitor = Monitor(tracking)
@@ -538,6 +538,8 @@ class SimulationPage(Page):
             self.status.set("在「目标与损失」中添加目标图并设置优化参数。" if opt else "只预测加工效果。勾选「优化曝光 BMP」可设置目标与损失。")
 
     def update_progress(self):
+        if not self.remote.checking:
+            self.remote.poll_stage(self.cancel)
         self.monitor.drain()
 
     def error(self,exc):

@@ -1,14 +1,18 @@
 """Session-only SSH settings. Network calls never run on the Tk event loop."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError
+from queue import Empty, SimpleQueue
 import tkinter as tk
-from tkinter import ttk,messagebox
+from tkinter import ttk,messagebox,simpledialog
 from widgets import card,field,label,row,MUTED,TEAL
 from remote import Login,parse_ssh,connect,exchange
 
 
 class RemotePanel:
-    def __init__(self,parent):
+    def __init__(self,parent,busy=lambda:False):
+        self.busy = busy
         self.enabled = tk.BooleanVar()
+        self.requests = SimpleQueue()
+        self.checking = False
         self.box = box = card(parent,"计算设备")
         ttk.Checkbutton(box,text="通过 SSH 使用 Linux 云服务器优化（默认本机 CPU）",
                         variable=self.enabled,command=self.toggle).pack(anchor="w")
@@ -19,9 +23,11 @@ class RemotePanel:
         field(line,"SSH 指令",self.command,43)
         ttk.Button(line,text="解析到下方",command=self.parse).pack(side="left")
         line = row(body)
-        field(line,"主机",self.host,23)
+        field(line,"主机",self.host,25)
         field(line,"端口",self.port,5)
-        field(line,"用户名",self.user,18)
+        line = row(body)
+        field(line,"用户名",self.user,36)
+        label(line,"保留平台用户名中的 @ 和实例名",12,MUTED).pack(side="left")
         line = row(body)
         field(line,"密码",self.password,19).configure(show="●")
         field(line,"Python",self.python,20)
@@ -39,6 +45,9 @@ class RemotePanel:
         for var in (self.host,self.port):
             var.trace_add("write",lambda *_:self.pin.set(""))
 
+        for var in (self.host,self.port,self.user):
+            var.trace_add("write",lambda *_:self.password.set(""))
+
     def toggle(self):
         if self.enabled.get():
             self.body.pack(fill="x")
@@ -55,15 +64,49 @@ class RemotePanel:
         except ValueError as exc:
             messagebox.showerror("请检查 SSH 指令",str(exc),parent=self.box)
 
+    def request_stage(self,text):
+        # The SSH worker waits here. Only the Tk thread ever creates dialogs.
+        reply = Future()
+        self.requests.put((text,reply))
+        try:
+            return reply.result(timeout=90)
+        except TimeoutError:
+            reply.cancel()
+            raise TimeoutError("等待后续认证超时，未发送后续口令。") from None
+
+    def poll_stage(self,cancel=None):
+        try:
+            text,reply = self.requests.get_nowait()
+        except Empty:
+            return
+        if not reply.set_running_or_notify_cancel():
+            return
+
+        def ready():
+            return self.enabled.get() and not (cancel and cancel.is_set())
+
+        try:
+            answer = simpledialog.askstring("SSH 后续认证",text+"\n请在 90 秒内完成。",show="●",
+                                            parent=self.box.winfo_toplevel()) if ready() else None
+            reply.set_result(answer if ready() else None)
+        except Exception as exc:
+            reply.set_exception(exc)
+
     def login(self,inspect=False):
+        if self.checking:
+            raise ValueError("请等待当前 SSH 检查结束。")
         login = Login(self.host.get().strip(),int(self.port.get()),self.user.get().strip(),
                       "" if inspect else self.password.get(),self.pin.get().strip(),
-                      self.python.get().strip(),self.device.get().strip())
+                      self.python.get().strip(),self.device.get().strip(),
+                      continuation=None if inspect else self.request_stage)
         if not inspect and (not login.password or not login.fingerprint):
             raise ValueError("请核对 SSH 主机指纹并填写密码。")
         return login
 
     def check(self,inspect):
+        if self.busy():
+            self.status.configure(text="  请在当前计算结束后测试连接。")
+            return
         try:
             login = self.login(inspect)
         except ValueError as exc:
@@ -71,14 +114,17 @@ class RemotePanel:
             return
         for btn in (self.inspect,self.probe):
             btn.state(["disabled"])
+        self.checking = True
         self.status.configure(text="  正在连接…")
         pool = ThreadPoolExecutor(max_workers=1)
         task = pool.submit(connect,login,True) if inspect else pool.submit(exchange,login)
         pool.shutdown(wait=False)
         def poll():
+            self.poll_stage()
             if not task.done():
                 self.box.after(100,poll)
                 return
+            self.checking = False
             for btn in (self.inspect,self.probe):
                 btn.state(["!disabled"])
             try:
@@ -93,6 +139,8 @@ class RemotePanel:
                     self.status.configure(text="  指纹已确认" if accepted else "  指纹未确认，尚未发送密码")
                 else:
                     self.status.configure(text="  FFT 和反向传播通过 · "+value)
+            except InterruptedError:
+                self.status.configure(text="  已取消后续认证，未再次发送密码。")
             except Exception as exc:
                 self.status.configure(text="  连接未完成")
                 messagebox.showerror("SSH 检查未完成",str(exc),parent=self.box)

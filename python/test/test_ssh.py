@@ -21,15 +21,21 @@ import shlex
 
 
 @contextmanager
-def server():
+def server(second=None,methods="password,publickey",repeat=False):
     key = paramiko.RSAKey.generate(2048)
     pw = secrets.token_hex(16)
     authenticated = []
     class Server(paramiko.ServerInterface):
+        def get_allowed_auths(self,user):
+            return methods
+
         def check_auth_password(self,user,password):
             authenticated.append(user)
-            if user=="name@node" and password==pw:
-                return paramiko.AUTH_SUCCESSFUL
+            if user=="name@node":
+                if len(authenticated)==1 and password==pw:
+                    return paramiko.AUTH_PARTIALLY_SUCCESSFUL if second else paramiko.AUTH_SUCCESSFUL
+                if len(authenticated)==2 and second and password==second:
+                    return paramiko.AUTH_PARTIALLY_SUCCESSFUL if repeat else paramiko.AUTH_SUCCESSFUL
             return paramiko.AUTH_FAILED
 
         def check_channel_request(self,kind,chanid):
@@ -81,7 +87,8 @@ def server():
         t = threading.Thread(target=serve,daemon=True)
         t.start()
         try:
-            yield Login("127.0.0.1",sock.getsockname()[1],"name@node",pw,key_id(key),sys.executable,"cpu"),authenticated
+            python = sys.executable if sys.platform.startswith("linux") else "python3"
+            yield Login("127.0.0.1",sock.getsockname()[1],"name@node",pw,key_id(key),python,"cpu"),authenticated
         finally:
             t.join(12)
 
@@ -95,6 +102,58 @@ class SSHTest(unittest.TestCase):
         self.assertEqual(parse_ssh("ssh -p2222 -l me example.com"),Login("example.com",2222,"me"))
         with self.assertRaises(ValueError):
             parse_ssh("ssh me@example.com && command")
+
+    def test_partial_success(self):
+        second = secrets.token_hex(12)
+        prompts = []
+        with server(second) as (login,events):
+            def respond(text):
+                prompts.append(text)
+                return second
+            tr = connect(replace(login,continuation=respond))
+            try:
+                self.assertTrue(tr.is_authenticated())
+                self.assertEqual(events,[login.user]*2)
+                self.assertEqual(len(prompts),1)
+                self.assertIn("password, publickey",prompts[0])
+                self.assertNotIn(login.password,prompts[0])
+            finally:
+                tr.close()
+
+    def test_two_partial_responses_stop(self):
+        token = secrets.token_hex(12)
+        with server(token,repeat=True) as (login,events):
+            with self.assertRaisesRegex(paramiko.AuthenticationException,"连续两次"):
+                connect(replace(login,continuation=lambda text:token))
+            self.assertEqual(events,[login.user]*2)
+
+    def test_no_password_replay(self):
+        with server("next") as (login,events):
+            with self.assertRaises(InterruptedError):
+                connect(replace(login,continuation=lambda text:None))
+            self.assertEqual(events,[login.user])
+        with server("next",methods="publickey") as (login,events):
+            with self.assertRaisesRegex(paramiko.AuthenticationException,"publickey"):
+                connect(replace(login,continuation=lambda text:self.fail("unexpected password request")))
+            self.assertEqual(events,[login.user])
+        with server("next") as (login,events):
+            with self.assertRaisesRegex(paramiko.AuthenticationException,"后续口令认证未通过"):
+                connect(replace(login,continuation=lambda text:"incorrect"))
+            self.assertEqual(events,[login.user]*2)
+
+    @unittest.skipUnless(worker_available,'Linux worker and PyTorch required')
+    def test_partial_optimization(self):
+        token = secrets.token_hex(12)
+        proc = Ideal((32,32),1.)
+        x = np.full(proc.shape,np.pi)
+        target = np.random.default_rng(7).random(proc.shape)
+        with server(token) as (login,events):
+            gray,history,info = remote_optimize(replace(login,continuation=lambda text:token),
+                                                proc,x,[Plane(630,.8)],[target],3,.02)
+            self.assertEqual(events,[login.user]*2)
+            self.assertIn("CPU",info)
+            self.assertEqual(len(history),4)
+            self.assertEqual(gray.shape,x.shape)
 
     def test_key_before_password(self):
         with server() as (login,log):

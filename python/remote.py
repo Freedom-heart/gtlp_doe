@@ -10,6 +10,7 @@ import socket
 import tempfile
 import threading
 import zipfile
+from typing import Callable, Optional
 
 import numpy as np
 import paramiko
@@ -26,6 +27,8 @@ class Login:
     fingerprint: str = ""
     python: str = "python3"
     device: str = "cuda:0"
+    # Only consulted after a verified host reports partial authentication.
+    continuation: Optional[Callable[[str], Optional[str]]] = field(default=None,repr=False,compare=False)
 
     def __post_init__(self):
         if (not self.host or not self.user or not 1<=self.port<=65535 or
@@ -66,8 +69,49 @@ def key_id(key):
     return "SHA256:"+base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip("=")
 
 
+def _authenticate(tr,login):
+    """Continue one explicitly requested password stage, never retry failures."""
+    try:
+        methods = tr.auth_password(login.user,login.password)
+    except paramiko.BadAuthenticationType as exc:
+        raise paramiko.AuthenticationException(
+            "服务器未接受密码方式。请向平台确认允许的登录方式。") from exc
+    except paramiko.AuthenticationException as exc:
+        raise paramiko.AuthenticationException(
+            "SSH 首次认证未通过。请检查完整用户名、密码、实例状态及登录策略。") from exc
+    if tr.is_authenticated():
+        return
+    if not tr.is_active() or not methods:
+        raise ConnectionError("SSH 在认证完成前断开，请检查实例状态和网关连接。")
+    allowed = ", ".join(m for m in methods if m in ("password","publickey","keyboard-interactive"))
+    detail = f"SSH 仅部分认证成功（partial success）。后续方式为 {allowed or '其他方式'}。"
+    if "password" not in methods or login.continuation is None:
+        raise paramiko.AuthenticationException(detail+" 请向平台确认下一阶段的认证要求。")
+    answer = login.continuation(
+        f"{login.user}@{login.host}  端口 {login.port}\n{detail}\n"
+        "仅在平台明确要求后续口令时输入。若只提供了一份密码，请取消并向平台确认。")
+    if not answer:
+        raise InterruptedError("已取消后续认证，未再次发送密码。")
+    if not tr.is_active():
+        raise ConnectionError("等待后续认证时连接已断开。请检查实例状态或登录超时。")
+    try:
+        remaining = tr.auth_password(login.user,answer,fallback=False)
+    except paramiko.AuthenticationException as exc:
+        raise paramiko.AuthenticationException("后续口令认证未通过，已停止。请向平台确认登录要求。") from exc
+    if tr.is_authenticated():
+        return
+    if remaining and tr.is_active():
+        raise paramiko.AuthenticationException(
+            "连续两次 partial success，仍未完成认证。已停止，未发送第三次密码。"
+            "请向平台核实账号、实例状态、网关和实例各自的认证要求。")
+    raise ConnectionError("后续认证时 SSH 连接已断开。")
+
+
 def connect(login,inspect=False):
-    sock = socket.create_connection((login.host,login.port),timeout=12)
+    try:
+        sock = socket.create_connection((login.host,login.port),timeout=12)
+    except ConnectionRefusedError as exc:
+        raise ConnectionRefusedError("SSH 端口拒绝连接，尚未认证。请核对实例、地址、端口和来源 IP 规则。") from exc
     tr = paramiko.Transport(sock)
     try:
         tr.start_client(timeout=15)
@@ -80,9 +124,7 @@ def connect(login,inspect=False):
         if not login.password:
             raise ValueError("请输入 SSH 密码。")
         tr.auth_timeout = 20
-        tr.auth_password(login.user,login.password)
-        if not tr.is_authenticated():
-            raise ValueError("登录需要额外验证，当前只支持 SSH 密码认证。")
+        _authenticate(tr,login)
         tr.set_keepalive(15)
         return tr
     except Exception:

@@ -110,6 +110,43 @@ class DesktopTest(unittest.TestCase):
         p.ideal.set(False)
         p.change_mode()
 
+    def test_ssh_stage_dialog(self):
+        import secrets
+        from test_ssh import server,worker_available
+        if not worker_available:
+            self.skipTest("Linux worker and PyTorch required")
+        self.click_nav(3)
+        p = self.sim
+        p.inverse.set(True)
+        p.toggle()
+        p.section(2)
+        remote = p.remote
+        remote.enabled.set(True)
+        remote.toggle()
+        second = secrets.token_hex(12)
+        with server(second) as (login,events), patch("ssh_ui.simpledialog.askstring",return_value=second) as ask, \
+                patch("ssh_ui.messagebox.showerror") as error:
+            remote.command.set(f"ssh -p {login.port} {login.user}@{login.host}")
+            remote.parse()
+            remote.pin.set(login.fingerprint)
+            remote.python.set(sys.executable)
+            remote.device.set("cpu")
+            remote.password.set(login.password)
+            remote.check(False)
+            deadline = time.monotonic()+40
+            while remote.checking and time.monotonic()<deadline:
+                self.root.update()
+                time.sleep(.02)
+            self.assertFalse(remote.checking)
+            ask.assert_called_once()
+            self.assertTrue(ask.call_args.kwargs["show"])
+            error.assert_not_called()
+            self.assertIn("FFT",remote.status.cget("text"))
+            self.assertEqual(events,[login.user]*2)
+            remote.host.set("other.example.com")
+            self.assertEqual(remote.password.get(),"")
+            self.assertEqual(remote.pin.get(),"")
+
     def click_nav(self, index):
         self.app.nav[index].event_generate("<Button-1>", x=100, y=45)
         self.root.update()
