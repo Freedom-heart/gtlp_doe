@@ -137,7 +137,7 @@ def verify_metrics(intensity,path,mean):
 
 def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,rate=1.,cancel=None,
              ideal_size=None,login=None,progress=None,criterion=Loss(),monitor=None,interval=5,
-             *,verify=False,repeat=1,arrays=True):
+             *,verify=False,repeat=1,arrays=True,height_bounds=None):
     jitter = any(p.fwhm for p in planes)
     ideal = ideal_size is not None
     if verify and (steps or ideal or login):
@@ -195,13 +195,20 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             dose = np.full((rows,cols),np.pi)
         if login:
             from remote import remote_optimize
-            dose,history,device = remote_optimize(login,proc,dose,planes,images,steps,rate,cancel,progress,criterion,monitor,interval)
+            dose,history,device = remote_optimize(login,proc,dose,planes,images,steps,rate,cancel,progress,criterion,monitor,interval,height_bounds)
         else:
-            dose,history = optimize(proc,dose,planes,images,steps,rate,cancel,progress,criterion,monitor,interval)
+            dose,history = optimize(proc,dose,planes,images,steps,rate,cancel,progress,criterion,monitor,interval,height_bounds)
         if not ideal:
             # Quantize once. All exported maps and metrics use these exact BMP pixels.
-            dose = np.rint(dose).astype(np.uint8)
+            dose=np.rint(dose).astype(np.uint8)
     height = proc.height(dose)
+    if height_bounds is not None:
+        if ideal or not steps: raise ValueError('仅支持实测直写优化的高度约束。')
+        from optics import height_report,height_window
+        limits=height_window(proc,height_bounds)
+        if dose.min()<limits[0] or dose.max()>limits[1]:
+            raise ValueError("返回的 Dose 超出灰度约束，请检查求解器版本。")
+        report=height_report(height,height_bounds)
     root.mkdir(exist_ok=True,parents=True)
     metadata = dict(shape=list(dose.shape),pitch_um=pitch,L_mm=cols*pitch/1000,
                     planes=[],device=device,mode="ideal" if ideal else "exposure")
@@ -224,6 +231,9 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             loss_history=history,final_loss=history[-1],loss_domain="phase" if ideal else "float_gray",
             targets=[Path(t).name for t in targets],target_mean=criterion.target_mean,
             export_step=steps,selection="last")
+        if height_bounds is not None:
+            metadata["optimization"].update(height_bounds_um=list(height_bounds),
+                dose_bounds=list(limits),**report)
         if criterion.mode=="MSE":
             metadata["optimization"]["final_mse"] = history[-1]
         if jitter:
@@ -294,6 +304,9 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
         else:
             summary = (f"{cols} × {rows} px · {criterion.mode} 初始 {history[0]:.5g} → 末步浮点 {history[-1]:.5g}"
                        f" → 8 位 {verified:.5g}（Δ {verified-history[-1]:+.3g}）")
+    if height_bounds is not None:
+        flag='通过' if report['height_passed'] else f"越界 {report['outside_pixels']} px ({report['outside_fraction']:.4%})"
+        summary=f'Dose {limits[0]}–{limits[1]} · 高度 {height.min():.5g}–{height.max():.5g} μm · {flag}'
     return root,previews,summary
 
 
@@ -392,6 +405,13 @@ class SimulationPage(Page):
         field(line,"迭代次数",self.steps,7)
         field(line,"学习率",self.rate,7)
         field(line,"预览间隔（步）",self.interval,6)
+        self.bound_enabled=tk.BooleanVar(value=False)
+        self.hmin=tk.StringVar(value="1")
+        self.hmax=tk.StringVar(value="3")
+        line=row(options)
+        ttk.Checkbutton(line,text="按高度限 Dose（直写）",variable=self.bound_enabled).pack(side="left")
+        field(line,"最低 (μm)",self.hmin,6)
+        field(line,"最高 (μm)",self.hmax,6)
         line = row(options)
         label(line,"损失函数",13,MUTED).pack(side="left",padx=(0,8))
         ttk.Combobox(line,textvariable=self.mode,values=list(PRESETS),width=14,state="readonly").pack(side="left",padx=(0,14))
@@ -585,6 +605,12 @@ class SimulationPage(Page):
         size = int(self.size.get()) if ideal else None
         login = self.remote.login() if steps and self.remote.enabled.get() else None
         self.note = ""
+        bounds=None
+        if steps and self.bound_enabled.get():
+            if ideal: raise ValueError("高度范围约束仅适用于实测 GT / LP 直写，请关闭约束或切换模式。")
+            bounds=(float(self.hmin.get()),float(self.hmax.get()))
+            if not np.isfinite(bounds).all() or not 0<=bounds[0]<bounds[1]:
+                raise ValueError("请填写有效的最低、最高高度（μm），最低值须非负且小于最高值。")
         self.determinate = bool(steps)
         self.has_result = False
         self.tabs[4].configure(state="disabled")
@@ -596,7 +622,7 @@ class SimulationPage(Page):
                 self.monitor.info.configure(text="各步随机抽取波长。导出最后一步，按光谱加权复算光强。")
             self.section(3)
         return lambda:simulate(*inputs,planes,pitch,length,paths,steps,rate,self.cancel,size,login,
-                               lambda text:setattr(self,"note",text),criterion,self.monitor.receive,interval)
+                               lambda text:setattr(self,"note",text),criterion,self.monitor.receive,interval,height_bounds=bounds)
 
     def finished(self,result):
         self.rootdir,self.items,summary = result
@@ -606,6 +632,11 @@ class SimulationPage(Page):
         self.details = json.loads((self.rootdir/"simulation.json").read_text(encoding="utf-8"))
         self.view_titles[0].configure(text="等效高度 (μm)" if self.details["mode"]=="ideal" else "预测高度 (μm)")
         self.status.set(summary)
+        audit=self.details.get("optimization",{})
+        if audit.get("height_passed") is False:
+            from tkinter import messagebox
+            messagebox.showwarning("预测高度越界，已保留末步 BMP",
+                summary+f"\n低于下限最多 {audit['below_um']:.6g} μm，高于上限最多 {audit['above_um']:.6g} μm。\n请核对后再加工。")
         self.menu.configure(values=[name for name,_ in self.items])
         self.menu.current(0)
         self.preview()

@@ -38,7 +38,7 @@ class RemotePanel:
             values=("自动选择","标准 SSH exec","终端 + SFTP"))
         self.transport.current(0)
         self.transport.pack(side="left",padx=(0,10))
-        label(line,"Paratera 自动使用终端 + SFTP",12,MUTED).pack(side="left")
+        label(line,"python3 自动查找环境，也可填绝对路径",12,MUTED).pack(side="left")
         line = row(body)
         field(line,"主机指纹",self.pin,47)
         self.inspect = ttk.Button(line,text="获取并核对",command=lambda:self.check(True))

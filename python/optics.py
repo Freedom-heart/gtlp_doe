@@ -254,14 +254,45 @@ def objective(process,dose,planes,targets,operators,gradient=True,criterion=Loss
     return loss/len(planes),derivative
 
 
-def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None,criterion=Loss(),monitor=None,interval=5):
+
+def height_window(proc,bounds):
+    if bounds is None:
+        return None
+    if isinstance(proc,Ideal):
+        raise ValueError("高度约束需要实测 GT / LP 直写模式。")
+    low,high=map(float,bounds)
+    if not (np.isfinite([low,high]).all() and 0<=low<high):
+        raise ValueError("高度范围需满足 0 ≤ 最低高度 < 最高高度。")
+    g=proc.gt
+    x=np.arange(256,dtype=float)
+    y=g.max_depth_um-g.dose_to_depth(x)
+    valid=np.flatnonzero((y>=low)&(y<=high))
+    if not valid.size or not np.all(np.isfinite(y)) or np.any(np.diff(y)>1e-9):
+        raise ValueError("GT 曲线需单调，且指定高度范围内要有可用整数灰度。")
+    return int(valid[0]),int(valid[-1])
+
+
+def height_report(height,bounds):
+    low,high=bounds
+    if not np.isfinite(height).all():
+        raise ValueError("预测高度包含非有限数值。")
+    n=int(np.count_nonzero((height<low)|(height>high)))
+    a,b=float(height.min()),float(height.max())
+    return dict(actual_height_um=[a,b],height_passed=n==0,outside_pixels=n,
+                outside_fraction=n/height.size,below_um=max(0.,low-a),above_um=max(0.,b-high))
+
+
+def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None,criterion=Loss(),monitor=None,interval=5,height_bounds=None):
     """Projected Adam. Return the parameters after exactly steps updates."""
     if steps<1 or not np.isfinite(rate) or rate<=0:
         raise ValueError("优化迭代次数和学习率必须为正。")
     if interval<1:
         raise ValueError("相位预览间隔须至少为 1 步。")
     scale = Plane(650,0,planes[0].index).scale
+    window=height_window(process,height_bounds)
     dose = initial.astype(float)
+    if window is not None:
+        np.clip(dose,*window,out=dose)
     jitter = any(p.fwhm for p in planes)
     rng = np.random.default_rng(1227)
     cache = dose.size*len(planes)<=2_000_000
@@ -277,8 +308,10 @@ def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None
         frame = []
         capture = monitor is not None and (i%interval==0 or i==steps)
         active = sampled_planes(planes,rng) if jitter else planes
-        score,grad = objective(process,dose,active,targets,ops,i<steps,criterion,
-                               (lambda h:frame.append(sample_phase(h,scale))) if capture else None)
+        def inspect_height(h):
+            if capture:
+                frame.append(sample_phase(h,scale))
+        score,grad = objective(process,dose,active,targets,ops,i<steps,criterion,inspect_height)
         if monitor:
             monitor(i,float(score),frame[0] if frame else None)
         history.append(float(score))
@@ -292,5 +325,5 @@ def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None
         if ideal:
             np.remainder(dose,2*np.pi,out=dose)
         else:
-            np.clip(dose,0,255,out=dose)
+            np.clip(dose,*(window or (0,255)),out=dose)
     return dose,history

@@ -153,7 +153,7 @@ if device.type=='cuda':
 x=torch.ones((32,32),device=device,requires_grad=True)
 torch.fft.fft2(x).abs().square().mean().backward()
 assert torch.isfinite(x.grad).all()
-print('READY',torch.__version__,torch.cuda.get_device_name(device) if device.type=='cuda' else 'CPU',flush=True)
+print('READY',torch.__version__,torch.cuda.get_device_name(device) if device.type=='cuda' else 'CPU',sys.executable,flush=True)
 size=int(sys.argv[2])
 if size:
     with tempfile.TemporaryDirectory(prefix='gtlp-') as root:
@@ -171,10 +171,11 @@ if size:
 """
 
 
-def package(fp,proc,initial,planes,targets,steps,rate,criterion=Loss(),interval=0):
+def package(fp,proc,initial,planes,targets,steps,rate,criterion=Loss(),interval=0,height_bounds=None):
     if not planes or len(planes)!=len(targets):
         raise ValueError("每个观测面需提供一张目标强度图。")
-    job = dict(pitch=proc.pitch,criterion=asdict(criterion),preview_every=interval,planes=[asdict(p) for p in planes],steps=steps,rate=rate)
+    from optics import height_window
+    job = dict(window=height_window(proc,height_bounds),pitch=proc.pitch,criterion=asdict(criterion),preview_every=interval,planes=[asdict(p) for p in planes],steps=steps,rate=rate)
     with zipfile.ZipFile(fp,"w") as archive:
         def add(name,data):
             with archive.open(name,"w",force_zip64=True) as out:
@@ -215,6 +216,19 @@ def update(info,i,steps,value,mode,frame,monitor,progress,jitter):
         progress(f"{info} · {i}/{steps} · {mode} {value:.6g} · {suffix}")
 
 
+def python_command(login,*args):
+    if login.python!="python3":
+        return shlex.join([login.python,*args])
+    # Non-interactive SSH sessions often do not inherit the Conda PATH.
+    script = ('for py in "$HOME/gtlp-gpu/bin/python" python3 "$HOME/miniconda3/bin/python" '
+              '"/opt/conda/bin/python" "$HOME/anaconda3/bin/python" python; do '
+              'if command -v "$py" >/dev/null 2>&1 && "$py" -c '
+              '"import importlib.util as u,sys;sys.exit(not all(u.find_spec(n) for n in (\'torch\',\'numpy\',\'scipy\')))" '
+              '</dev/null >/dev/null 2>&1; then exec "$py" "$@"; fi; done; '
+              'echo "No Python with torch, numpy, scipy. Set Python absolute path." >&2; exit 127')
+    return shlex.join(["sh","-c",script,"gtlp",*args])
+
+
 def use_terminal(login):
     if login.transport!="auto":
         return login.transport=="terminal"
@@ -239,7 +253,7 @@ def exchange(login,fp=None,size=0,shape=None,ideal=False,steps=0,cancel=None,pro
             return terminal_exchange(tr,login,fp,size,shape,ideal,steps,progress,monitor,mode,jitter)
         channel = tr.open_session(timeout=20)
         channel.settimeout(600)
-        channel.exec_command(shlex.join([login.python,"-u","-c",_BOOT,login.device,str(size)]))
+        channel.exec_command(python_command(login,"-u","-c",_BOOT,login.device,str(size)))
         errors = bytearray()
         def collect():
             while True:
@@ -304,9 +318,9 @@ def exchange(login,fp=None,size=0,shape=None,ideal=False,steps=0,cancel=None,pro
             raise InterruptedError("已取消远端任务。")
 
 
-def remote_optimize(login,proc,initial,planes,targets,steps,rate,cancel=None,progress=None,criterion=Loss(),monitor=None,interval=5):
+def remote_optimize(login,proc,initial,planes,targets,steps,rate,cancel=None,progress=None,criterion=Loss(),monitor=None,interval=5,height_bounds=None):
     with tempfile.TemporaryFile() as fp:
-        size = package(fp,proc,initial,planes,targets,steps,rate,criterion,interval if monitor else 0)
+        size = package(fp,proc,initial,planes,targets,steps,rate,criterion,interval if monitor else 0,height_bounds)
         return exchange(login,fp,size,initial.shape,isinstance(proc,Ideal),steps,cancel,progress,monitor,criterion.mode,
                         jitter=any(p.fwhm for p in planes))
 

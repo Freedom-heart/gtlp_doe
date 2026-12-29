@@ -1,5 +1,7 @@
 # GTLP Studio · 灰度光刻标定与 DOE 设计
 
+**[新版操作说明 · 按高度限制 Dose 与 SSH 自动查找 Python](docs/dose-bounds.md)**
+
 GTLP Studio 用实测的灰度–深度关系（GT）和空间频率响应（LP），预测激光直写后 DOE 的高度与光场。给定目标光强图，还可以**直接优化每个像素的曝光灰度**，得到可送入直写机的 8 位 BMP。
 
 [下载 Windows x64 软件](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software-gpu/windows/GTLP-Studio.exe) · [下载案例包](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software-gpu/examples/quick-start.zip) · [完整源码和数据](https://github.com/Freedom-heart/gtlp_doe/archive/refs/heads/software-gpu.zip) · [安装与运行](docs/running.md)
@@ -11,7 +13,7 @@ GTLP Studio 用实测的灰度–深度关系（GT）和空间频率响应（LP�
 在 Windows 上设定参数并查看实时相位和损失。勾选 SSH 后，Linux 服务器用 PyTorch 执行迭代，桌面端接收最后一步的设计，完成复算并写入所选目录。本机无需 NVIDIA 显卡。也可不勾选 SSH，直接使用本机 CPU。
 
 1. 打开「加工与光场」，选择「理想相位设计」，或在「实测 GT / LP 直写」勾选「优化曝光 BMP」。
-2. 添加目标图，设置波长、距离和迭代次数。到「计算设备」勾选 SSH，粘贴平台指令并解析，核对主机指纹，输入密码和远端 Python 绝对路径。
+2. 添加目标图，设置波长、距离和迭代次数。到「计算设备」勾选 SSH，粘贴平台指令并解析，核对主机指纹，输入密码，Python 保留 python3 自动查找或填绝对路径。
 3. 选 `cuda:0`，点击「登录并测试计算」。看到预期显卡型号后选择空目录，开始优化。
 
 **统一导出末步。** 设定 1000 步时，导出第 1000 次更新后的相位或曝光图。第 0 步是初值。中间缩略图可回看，损失曲线保留在 `loss.csv`。固定波长、波长扰动、各损失函数和两种计算设备遵循同一规则。

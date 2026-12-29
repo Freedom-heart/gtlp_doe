@@ -41,7 +41,7 @@ try:
     info=str(torch.__version__)+' '+(torch.cuda.get_device_name(device) if device.type=='cuda' else 'CPU')
     with tempfile.TemporaryDirectory(prefix='.gtlp-',dir=os.getcwd()) as d:
         root=Path(d).resolve()
-        emit('READY',json.dumps([info,str(root)]))
+        emit('READY',json.dumps([info+" "+sys.executable,str(root)]))
         if size:
             wait('GO')
             job=root/'job.zip'
@@ -67,11 +67,11 @@ except Exception as exc:
 
 
 def terminal_exchange(tr, login, fp, size, shape, ideal, steps, progress, monitor, mode, jitter):
-    from remote import validate_result, update
+    from remote import validate_result, update, python_command
     token = secrets.token_hex(12)
     packed = base64.b64encode(zlib.compress(_SCRIPT.encode())).decode()
     boot = f"import base64,zlib;exec(zlib.decompress(base64.b64decode('{packed}')))"
-    command = shlex.join([login.python,"-u","-c",boot,token,login.device,str(size)])
+    command = python_command(login,"-u","-c",boot,token,login.device,str(size))
     if len(command.encode())>3800:
         raise ValueError("远端 Python 路径过长。")
     try:

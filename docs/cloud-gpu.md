@@ -1,5 +1,7 @@
 # GTLP Studio 云端 GPU 使用说明
 
+**[新版操作说明 · 按高度限制 Dose 与 SSH 自动查找 Python](dose-bounds.md)**
+
 [下载 Windows x64 单文件](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software-gpu/windows/GTLP-Studio.exe) · [校验值](../windows/SHA256SUMS) · [下载练习数据](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software-gpu/examples/quick-start.zip) · [返回首页](../README.md)
 
 **先用一张圆环目标和 10 步优化验证连接。** Windows 负责输入、预览、最终复算和保存。SSH 服务器负责对设计变量求梯度并迭代更新。桌面端不用安装 Python 或 CUDA，远端不用安装桌面软件。不勾选 SSH 时使用本机 CPU。
@@ -43,7 +45,7 @@ python -m venv --system-site-packages "$HOME/gtlp-gpu"
 
 1. 在「计算设备」勾选「通过 SSH 使用 Linux 云服务器优化」。粘贴平台提供的指令，例如 `ssh -p 2222 user@gpu.example.com`，点击「解析到下方」。示例主机不能用于实际登录。先解析，再填密码。
 2. 点击「获取并核对」，与可信控制台或管理员提供的 SHA256 主机公钥指纹比对，一致后确认。输入 SSH 密码，密码只在本次会话使用。不要把密码放进指令、截图或问题报告。
-3. Python 填第一节确认的路径，设备填 `cuda:0`。选「自动选择」时，AutoDL 使用标准 SSH exec，Paratera 域名使用交互终端和 SFTP。后者需要同一 SSH 会话支持两种通道，且终端和 SFTP 能访问同一可写工作目录。
+3. Python 可保留 `python3` 自动查找，或填第一节确认的路径，设备填 `cuda:0`。选「自动选择」时，AutoDL 使用标准 SSH exec，Paratera 域名使用交互终端和 SFTP。后者需要同一 SSH 会话支持两种通道，且终端和 SFTP 能访问同一可写工作目录。
 4. 点击「登录并测试计算」。软件运行 FFT 反传和 64 × 64 双平面波长扰动优化，验证第 0、2、3 步预览，回传相位并复算损失。看到测试通过及预期显卡型号后，再点击「开始优化」。指定 CUDA 不可用时会报错。
 5. 在「迭代监视」查看损失和 650 nm 相位。拖动滑块可以回看缩略图，勾选「跟随最新」恢复自动更新。保持本机、网络和云实例在线，直到输出目录写入完成。断线不支持续跑。
 

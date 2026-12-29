@@ -14,10 +14,14 @@ def solve(folder,device,report=None,cancel=None):
     job = json.loads((folder/"job.json").read_text(encoding="utf8"))
     planes = [Plane(**item) for item in job["planes"]]
     criterion = Loss(**job.get("criterion",{}))
+    window=job.get('window')
     interval = job.get("preview_every",0)
     scale = Plane(650,0,planes[0].index).scale
     pitch,steps = job["pitch"],job["steps"]
     gray = torch.nn.Parameter(torch.from_numpy(np.load(folder/"start.npy")).to(device,torch.float32))
+    if window is not None:
+        with torch.no_grad():
+            gray.clamp_(*window)
     shape = tuple(gray.shape)
     ideal = "gt" not in job
     if ideal:
@@ -84,7 +88,7 @@ def solve(folder,device,report=None,cancel=None):
             if ideal:
                 gray.remainder_(2*np.pi)
             else:
-                gray.clamp_(0,255)
+                gray.clamp_(*(window or (0,255)))
     return gray.detach().cpu().numpy().astype("<f4",copy=False)
 
 
