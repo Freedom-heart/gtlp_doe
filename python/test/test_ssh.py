@@ -44,7 +44,7 @@ def server(second=None,methods="password,publickey",repeat=False):
         def check_channel_exec_request(self,channel,command):
             argv = shlex.split(command.decode())
             if (argv[:4]!=[sys.executable,"-u","-c",_BOOT] or
-                    len(argv)!=6 or not argv[5].isdigit() or argv[4] not in ("cpu","cuda:999")):
+                    len(argv)!=6 or not argv[5].isdigit() or argv[4] not in ("cpu","cuda:999","cuda:0")):
                 return False
             self.argv = argv
             self.ready.set()
@@ -185,10 +185,10 @@ class SSHTest(unittest.TestCase):
         for proc,initial,rate in [(Process(data/"GT.mat",data/"LP.mat",dose.shape,.5),dose,1.),
                                   (Ideal(dose.shape,1.),np.full(dose.shape,np.pi),.02)]:
             with server() as (login,log):
-                best,history,info = remote_optimize(login,proc,initial,planes,targets,4,rate)
+                final,history,info = remote_optimize(login,proc,initial,planes,targets,4,rate)
                 self.assertEqual(log,["name@node"])
-                self.assertLess(min(history),history[0])
-                for array,score in ((initial,history[0]),(best,min(history))):
+                self.assertLess(history[-1],history[0])
+                for array,score in ((initial,history[0]),(final,history[-1])):
                     local,_ = objective(proc,array,planes,targets,[None]*3,False)
                     self.assertAlmostEqual(local,score,places=5)
 
@@ -205,10 +205,10 @@ class SSHTest(unittest.TestCase):
             if phase is not None:
                 frames[i] = phase
         with server() as (login,_):
-            best,scores,_ = remote_optimize(login,proc,np.full(proc.shape,np.pi),planes,targets,5,.02,
+            final,scores,_ = remote_optimize(login,proc,np.full(proc.shape,np.pi),planes,targets,5,.02,
                                         criterion=cfg,monitor=monitor,interval=2)
         self.assertEqual(list(frames),[0,2,4,5])
         self.assertEqual(frames[0].shape,(128,128))
         self.assertFalse(np.array_equal(frames[0],frames[5]))
-        local,_ = objective(proc,best,planes,targets,[None]*2,False,cfg)
-        self.assertAlmostEqual(local,min(scores),places=5)
+        local,_ = objective(proc,final,planes,targets,[None]*2,False,cfg)
+        self.assertAlmostEqual(local,scores[-1],places=5)

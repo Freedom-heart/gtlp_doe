@@ -60,7 +60,6 @@ def train(name,folder):
     assert proc.gt.forward_kind=="logsoftplus" and tuple(proc.gt.dose_limits)==(0,255)
     steps = 1000
     start = time.monotonic()
-    best_loss = np.inf
     order = []
     with (folder/"training.csv").open("w",newline="") as f:
         log = csv.writer(f, lineterminator="\n")
@@ -99,14 +98,11 @@ def train(name,folder):
             mean = float(np.mean(scores))
             if not np.isfinite(mean):
                 raise ValueError("Non-finite loss")
-            if check and mean<best_loss:
-                best_loss,best_step,best = mean,step,dose.copy()
-                np.save(folder/"best.npy",best)
             rate = float(.08+1.92*(1+np.cos(np.pi*step/steps))/2)
             log.writerow([step,i+1,sampled,mean if check else "",rate if step<steps else ""])
             if step%10==0:
                 f.flush()
-                print(name,step,round(time.monotonic()-start,2),mean if check else "-",best_step,best_loss,flush=True)
+                print(name,step,round(time.monotonic()-start,2),mean if check else "-",flush=True)
             if step==steps:
                 break
             m *= .9
@@ -116,7 +112,7 @@ def train(name,folder):
             alpha = np.float32(rate*np.sqrt(1-.999**(step+1))/(1-.9**(step+1)))
             dose -= alpha*m/(np.sqrt(v)+1e-8)
             np.clip(dose,0,255,out=dose)
-    pixels = best.round().astype(np.uint8)
+    pixels = dose.round().astype(np.uint8)
     Image.fromarray(pixels).save(folder/"design_1um.bmp")
     Image.fromarray(pixels.repeat(2,0).repeat(2,1)).save(folder/"dose_0p5um.bmp")
 

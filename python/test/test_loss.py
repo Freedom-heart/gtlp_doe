@@ -74,19 +74,19 @@ class LossTest(unittest.TestCase):
                 self.assertAlmostEqual(y.item(),value)
                 np.testing.assert_allclose(variable.grad.numpy(),grad/x.size,atol=1e-13)
 
-    def test_live_and_best(self):
+    def test_live_and_final(self):
         for criterion in CASES:
             frames = {}
             def record(i,loss,frame):
                 if frame is not None:
                     frames[i] = frame
-            best,scores = optimize(self.proc,self.initial,self.plane,self.targets,7,5,
+            final,scores = optimize(self.proc,self.initial,self.plane,self.targets,7,5,
                                   criterion=criterion,monitor=record,interval=3)
             self.assertEqual(list(frames),[0,3,6,7])
             phase = sample_phase(self.proc.height(self.initial),Plane(650,0).scale)
             np.testing.assert_equal(frames[0],phase)
-            local,_ = objective(self.proc,best,self.plane,self.targets,self.ops,False,criterion)
-            self.assertAlmostEqual(min(scores),local)
+            local,_ = objective(self.proc,final,self.plane,self.targets,self.ops,False,criterion)
+            self.assertAlmostEqual(scores[-1],local)
 
     def test_output(self):
         with TemporaryDirectory() as tmp:
@@ -100,8 +100,8 @@ class LossTest(unittest.TestCase):
             self.assertNotIn("phase_mse",data)
             self.assertEqual(report["target_mean"],cfg.target_mean)
             self.assertEqual(report["expression"],cfg.expression)
-            self.assertAlmostEqual(report["verified_loss"],report["best_loss"])
-            self.assertEqual(report["best_step"],np.argmin(report["loss_history"]))
+            self.assertAlmostEqual(report["verified_loss"],report["final_loss"])
+            self.assertEqual(report["export_step"],len(report["loss_history"])-1)
             with (folder/"loss.csv").open(encoding="utf-8-sig") as fp:
                 self.assertEqual([float(r['loss']) for r in csv.DictReader(fp)],report["loss_history"])
 

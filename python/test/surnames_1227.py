@@ -51,7 +51,7 @@ def audit(folder, planes, paths):
     opt = report["optimization"]
     np.testing.assert_allclose(np.mean([r[4] for r in rows]),opt["loss_history"][0],rtol=1e-6)
     np.testing.assert_allclose(np.mean([r[5] for r in rows]),opt["verified_mse"],atol=1e-9)
-    print(folder.name, "float", opt["best_loss"], "BMP", opt["verified_mse"])
+    print(folder.name, "float", opt["final_loss"], "BMP", opt["verified_mse"])
     return rows
 
 

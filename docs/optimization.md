@@ -75,18 +75,18 @@ $$
 
 以下描述适用于固定波长。[开启波长扰动](optics.md#光源线宽与波长扰动)时，程序保留最后一步并对光谱平均光强复算。
 
-[本机求解器](../python/optics.py#L257)和[远端求解器](../python/gpu_worker.py#L73)每一步只对浮点 D 做一次前向计算。同一次计算产生损失、梯度和按需采样的相位预览。若损失创下新低，就复制当前浮点 D。相同最低值保留先出现的设计。初始图也参与比较。
+[本机求解器](../python/optics.py#L257)和[远端求解器](../python/gpu_worker.py#L73)每一步只对浮点 D 做一次前向计算。同一次计算产生损失、梯度和按需采样的相位预览。每次更新直接作用于 D。初始图仅作为第 0 步记录，导出时使用最后一次更新后的 D。
 
-30 次 Adam 更新对应 31 次浮点前向计算，含第 0 步和第 30 步。第 30 步只计算损失，无需反传。结束后[本机导出](../python/simulation_ui.py#L203)对最佳浮点 D 取最近整数（恰好半级时取偶数），转为 8 位。保存 `optimized.bmp` 和复算高度、相位、各面光强使用同一个灰度数组。每个面的光强只复算一次。理想相位设计直接输出浮点相位。
+30 次 Adam 更新对应 31 次浮点前向计算，含第 0 步和第 30 步。第 30 步只计算损失，无需反传。结束后[本机导出](../python/simulation_ui.py#L203)对末步浮点 D 取最近整数（恰好半级时取偶数），转为 8 位。保存 `optimized.bmp` 和复算高度、相位、各面光强使用同一个灰度数组。每个面的光强只复算一次。理想相位设计直接输出浮点相位。
 
 | 文件或字段 | 含义 |
 | --- | --- |
 | `loss.csv`、`optimization.loss_history` | 每步浮点损失。直写 MSE 模式下顶层 `float_mse` 取代旧的 `rounded_mse` |
-| `optimization.best_loss`、`best_step` | 最佳浮点损失和对应的步数 |
+| `optimization.final_loss`、`export_step` | 末步训练损失和导出步数，`selection` 固定为 `last` |
 | `optimization.verified_loss` | 导出结果复算的各面平均损失 |
-| `optimization.quantization_delta` | 直写模式下的复算损失减去最佳浮点损失。正数表示变差，负数表示改善 |
+| `optimization.quantization_delta` | 固定波长直写模式下的复算损失减去末步浮点损失。正数表示变差，负数表示改善 |
 
-量化可能改变损失排序，不能保证导出的 BMP 是所有历史步骤取整后的最优图。远程训练用单精度，本机复算用本地精度，因此差值也可能包含数值精度差异。建议同时检查各面的 `mse` 与 `energy`。
+训练曲线中途可能出现更低的损失，导出时始终采用最后一步。远程训练用单精度，本机复算用本地精度，因此差值也可能包含数值精度差异。建议同时检查各面的 `mse` 与 `energy`。
 
 ### 用圆环例核对中间值
 
@@ -107,7 +107,7 @@ $$
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 浮点 MSE | 0.346849 | 0.274988 | 0.064838 | 0.028485 | 0.011854 |
 
-[初始数组](../python/test/result/optics/forward) · [最佳曝光与数组](../python/test/result/optics/optimized) · [全部 31 个浮点损失](../python/test/result/optics/optimized/loss.csv) · [参数和逐面复算值](../python/test/result/optics/optimized/simulation.json)
+[初始数组](../python/test/result/optics/forward) · [末步曝光与数组](../python/test/result/optics/optimized) · [全部 31 个浮点损失](../python/test/result/optics/optimized/loss.csv) · [参数和逐面复算值](../python/test/result/optics/optimized/simulation.json)
 
 ## 可直接运行的 PyTorch 示例
 
@@ -141,14 +141,11 @@ def mse(dose):
     intensity = screen(height_um)
     return (intensity - target).square().mean()
 
-best_loss = float("inf")
 for step in range(31):
     adam.zero_grad(set_to_none=True)
     with torch.set_grad_enabled(step < 30):
         loss = mse(D)
     score = loss.item()
-    if score < best_loss:
-        best_loss, best_step, best = score, step, D.detach().clone()
     if step == 30:
         break
     loss.backward()
@@ -156,14 +153,14 @@ for step in range(31):
     with torch.no_grad():
         D.clamp_(0, 255)
 
-pixels = best.round().byte()
+pixels = D.detach().round().byte()
 Image.fromarray(pixels.numpy()).save(out / "optimized.bmp")
 verified = mse(pixels.to(D.dtype)).item()
-print(best_step, best_loss, verified, verified - best_loss)
+print(step, score, verified, verified - score)
 ```
 
-本例应在第 30 步得到浮点 MSE 0.01185422。量化后 MSE 为 0.01184546，下降约 0.074%。多面训练见 [Notebook](../python/test/optimize_gtlp.ipynb)。可用 [有限差分与伴随测试](../python/test/test_optics.py#L67)、[不同损失的梯度与最佳图测试](../python/test/test_loss.py#L53) 和 [SSH 回传测试](../python/test/test_ssh.py#L118) 核对实现。
+本例应在第 30 步得到浮点 MSE 0.01185422。量化后 MSE 为 0.01184546，下降约 0.074%。多面训练见 [Notebook](../python/test/optimize_gtlp.ipynb)。可用 [有限差分与伴随测试](../python/test/test_optics.py#L67)、[不同损失的梯度与末步测试](../python/test/test_loss.py#L53) 和 [SSH 回传测试](../python/test/test_ssh.py#L118) 核对实现。
 
 ## 实验验证要看什么
 
-模型按各向同性 MTF、固定 GT、单位振幅照明和标量衍射预测。超出 LP 有效带宽的响应、材料变化和设备漂移都可能造成偏差。验证时可同批加工初始 BMP 和最佳 BMP，先比较同一坐标的实测高度与 `height_um.npy`，再在相同照明、曝光和观测距离下比较目标光强。PNG 预览各自拉伸，不能直接用来比较能量。
+模型按各向同性 MTF、固定 GT、单位振幅照明和标量衍射预测。超出 LP 有效带宽的响应、材料变化和设备漂移都可能造成偏差。验证时可同批加工初始 BMP 和末步 BMP，先比较同一坐标的实测高度与 `height_um.npy`，再在相同照明、曝光和观测距离下比较目标光强。PNG 预览各自拉伸，不能直接用来比较能量。

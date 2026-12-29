@@ -46,7 +46,6 @@ def solve(folder,device,report=None,cancel=None):
             mask = torch.from_numpy(np.load(folder/f"mask{i}.npy")).to(cache)
         views.append((view,target,mask))
     adam = torch.optim.Adam([gray],lr=job["rate"],eps=1e-8 if ideal else 1e-12)
-    best,minimum = None,float("inf")
     def evaluate(x,backward,capture=False):
         with torch.set_grad_enabled(backward):
             height = height_of(x)
@@ -76,8 +75,6 @@ def solve(folder,device,report=None,cancel=None):
         score,frame = evaluate(gray,i<steps,capture)
         if not np.isfinite(score):
             raise ValueError("non-finite loss")
-        if score<minimum:
-            minimum,best = score,gray.detach().clone()
         if report:
             report(i,score,frame)
         if i==steps:
@@ -88,9 +85,7 @@ def solve(folder,device,report=None,cancel=None):
                 gray.remainder_(2*np.pi)
             else:
                 gray.clamp_(0,255)
-    if jitter:
-        best = gray.detach()
-    return best.cpu().numpy().astype("<f4",copy=False)
+    return gray.detach().cpu().numpy().astype("<f4",copy=False)
 
 
 if __name__=="__main__":

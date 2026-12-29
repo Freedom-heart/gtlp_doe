@@ -221,16 +221,13 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             metadata["phase_mse" if ideal else "float_mse"] = history
         metadata["optimization"] = dict(steps=steps,learning_rate=rate,mode=criterion.mode,
             expression=criterion.expression,energy_goal=criterion.goal,preview_interval=interval,
-            loss_history=history,best_loss=min(history),loss_domain="phase" if ideal else "float_gray",
+            loss_history=history,final_loss=history[-1],loss_domain="phase" if ideal else "float_gray",
             targets=[Path(t).name for t in targets],target_mean=criterion.target_mean,
-            best_step=int(np.argmin(history)))
+            export_step=steps,selection="last")
         if criterion.mode=="MSE":
-            metadata["optimization"]["best_mse"] = min(history)
+            metadata["optimization"]["final_mse"] = history[-1]
         if jitter:
-            info = metadata["optimization"]
-            info.update(export_step=steps,selection="last",seed=1227)
-            for key in ("best_step","best_mse","best_loss"):
-                info.pop(key,None)
+            metadata["optimization"]["seed"] = 1227
     previews = []
     with TemporaryDirectory(dir=root) as tmp:
         dest = Path(tmp)
@@ -247,8 +244,8 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
                     for k,value in enumerate(history):
                         writer.writerow([k,value]+[q.nm for q in sampled_planes(planes,rng)])
                 else:
-                    writer.writerow(["step","loss","best_loss"])
-                    writer.writerows(zip(range(len(history)),history,np.minimum.accumulate(history)))
+                    writer.writerow(["step","loss"])
+                    writer.writerows(enumerate(history))
         save_map(dest,"height_um",height,("#102441","#50e6cc"),arrays)
         for i,p in enumerate(planes,1):
             if cancel and cancel.is_set():
@@ -279,7 +276,7 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             metadata["optimization"]["verified_loss"] = verified
             metadata["optimization"]["verified_mse"] = float(np.mean([m["mse"] for m in metadata["planes"]]))
             if not ideal and not jitter:
-                metadata["optimization"]["quantization_delta"] = verified - min(history)
+                metadata["optimization"]["quantization_delta"] = verified - history[-1]
         (dest/"simulation.json").write_text(json.dumps(metadata,indent=2,ensure_ascii=False,allow_nan=False),encoding="utf-8")
         files = list(dest.iterdir())
         if any((root/path.name).exists() for path in files):
@@ -295,8 +292,8 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
         if ideal:
             summary += f"   ·   相位设计 {criterion.mode} {history[0]:.5g} → {verified:.5g}"
         else:
-            summary = (f"{cols} × {rows} px · {criterion.mode} 初始 {history[0]:.5g} → 浮点最佳 {min(history):.5g}"
-                       f" → 8 位 {verified:.5g}（Δ {verified-min(history):+.3g}）")
+            summary = (f"{cols} × {rows} px · {criterion.mode} 初始 {history[0]:.5g} → 末步浮点 {history[-1]:.5g}"
+                       f" → 8 位 {verified:.5g}（Δ {verified-history[-1]:+.3g}）")
     return root,previews,summary
 
 
@@ -596,7 +593,7 @@ class SimulationPage(Page):
             self.tabs[3].configure(state="normal")
             self.monitor.reset(steps,criterion.mode if ideal else "浮点灰度 · "+criterion.mode,("SSH · "+login.device) if login else "本机 CPU",interval)
             if any(p.fwhm for p in planes):
-                self.monitor.info.configure(text="各步随机抽取波长，最低损失仅供参考。导出最后一步，按光谱加权复算光强。")
+                self.monitor.info.configure(text="各步随机抽取波长。导出最后一步，按光谱加权复算光强。")
             self.section(3)
         return lambda:simulate(*inputs,planes,pitch,length,paths,steps,rate,self.cancel,size,login,
                                lambda text:setattr(self,"note",text),criterion,self.monitor.receive,interval)

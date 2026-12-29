@@ -31,8 +31,8 @@ def run(output):
             meta = json.loads((folder/"simulation.json").read_text(encoding="utf-8"))
             opt = meta["optimization"]
             labels = " ".join(f"{p.nm:g}/{p.mm:g}" for p in planes)
-            writer.writerow([name, labels, opt["best_step"], opt["loss_history"][0],
-                             opt["best_loss"], opt["verified_mse"], opt["quantization_delta"]])
+            writer.writerow([name, labels, opt["export_step"], opt["loss_history"][0],
+                             opt["final_loss"], opt["verified_mse"], opt["quantization_delta"]])
             print(name, summary, flush=True)
 
 

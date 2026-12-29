@@ -4,7 +4,7 @@ from queue import Empty, SimpleQueue
 import tkinter as tk
 from tkinter import ttk,messagebox,simpledialog
 from widgets import card,field,label,row,MUTED,TEAL
-from remote import Login,parse_ssh,connect,exchange
+from remote import Login,parse_ssh,connect,probe_optimizer
 
 
 class RemotePanel:
@@ -33,6 +33,13 @@ class RemotePanel:
         field(line,"Python",self.python,20)
         field(line,"设备",self.device,8)
         line = row(body)
+        label(line,"通道",12,MUTED).pack(side="left",padx=(0,6))
+        self.transport = ttk.Combobox(line,state="readonly",width=17,
+            values=("自动选择","标准 SSH exec","终端 + SFTP"))
+        self.transport.current(0)
+        self.transport.pack(side="left",padx=(0,10))
+        label(line,"Paratera 自动使用终端 + SFTP",12,MUTED).pack(side="left")
+        line = row(body)
         field(line,"主机指纹",self.pin,47)
         self.inspect = ttk.Button(line,text="获取并核对",command=lambda:self.check(True))
         self.inspect.pack(side="left")
@@ -41,7 +48,7 @@ class RemotePanel:
         self.probe.pack(side="left")
         self.status = label(line,"  先与平台核对指纹。密码仅本次会话使用。",12,TEAL,wraplength=535)
         self.status.pack(side="left")
-        label(body,"远端需要 PyTorch、NumPy、SciPy。上传优化所需的脚本和数组，完成后在本机复算。",12,MUTED).pack(anchor="w")
+        label(body,"测试用 64 × 64 合成双平面目标，执行 3 步波长扰动优化并核对回传相位。",12,MUTED).pack(anchor="w")
         for var in (self.host,self.port):
             var.trace_add("write",lambda *_:self.pin.set(""))
 
@@ -98,12 +105,15 @@ class RemotePanel:
         login = Login(self.host.get().strip(),int(self.port.get()),self.user.get().strip(),
                       "" if inspect else self.password.get(),self.pin.get().strip(),
                       self.python.get().strip(),self.device.get().strip(),
-                      continuation=None if inspect else self.request_stage)
+                      continuation=None if inspect else self.request_stage,
+                      transport=("auto","exec","terminal")[self.transport.current()])
         if not inspect and (not login.password or not login.fingerprint):
             raise ValueError("请核对 SSH 主机指纹并填写密码。")
         return login
 
     def check(self,inspect):
+        if self.checking:
+            return
         if self.busy():
             self.status.configure(text="  请在当前计算结束后测试连接。")
             return
@@ -115,9 +125,9 @@ class RemotePanel:
         for btn in (self.inspect,self.probe):
             btn.state(["disabled"])
         self.checking = True
-        self.status.configure(text="  正在连接…")
+        self.status.configure(text="  正在核对主机…" if inspect else "  正在登录并运行三步远程优化…")
         pool = ThreadPoolExecutor(max_workers=1)
-        task = pool.submit(connect,login,True) if inspect else pool.submit(exchange,login)
+        task = pool.submit(connect,login,True) if inspect else pool.submit(probe_optimizer,login)
         pool.shutdown(wait=False)
         def poll():
             self.poll_stage()
@@ -131,6 +141,10 @@ class RemotePanel:
                 value = task.result()
                 if (self.host.get().strip(),self.port.get().strip())!=(login.host,str(login.port)):
                     raise ValueError("连接地址已改变，请重新核对。")
+                if not inspect and (self.user.get().strip(),self.python.get().strip(),self.device.get().strip(),
+                        ("auto","exec","terminal")[self.transport.current()])!=(
+                        login.user,login.python,login.device,login.transport):
+                    raise ValueError("测试期间连接设置已变更，请重新测试当前环境。")
                 if inspect:
                     accepted = messagebox.askyesno("请核对 SSH 主机指纹",
                         f"{login.host}  端口 {login.port}\n{value}\n\n是否与平台或管理员提供的指纹一致？无法确认时请选择否。",
@@ -138,7 +152,7 @@ class RemotePanel:
                     self.pin.set(value if accepted else "")
                     self.status.configure(text="  指纹已确认" if accepted else "  指纹未确认，尚未发送密码")
                 else:
-                    self.status.configure(text="  FFT 和反向传播通过 · "+value)
+                    self.status.configure(text="  FFT、优化、预览、相位回传复算通过 · "+value)
             except InterruptedError:
                 self.status.configure(text="  已取消后续认证，未再次发送密码。")
             except Exception as exc:

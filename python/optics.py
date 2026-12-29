@@ -255,7 +255,7 @@ def objective(process,dose,planes,targets,operators,gradient=True,criterion=Loss
 
 
 def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None,criterion=Loss(),monitor=None,interval=5):
-    """Projected Adam. Select the last step under jitter, otherwise minimum loss."""
+    """Projected Adam. Return the parameters after exactly steps updates."""
     if steps<1 or not np.isfinite(rate) or rate<=0:
         raise ValueError("优化迭代次数和学习率必须为正。")
     if interval<1:
@@ -269,7 +269,7 @@ def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None
     ops = [(kernel(dose.shape,process.pitch,p),illumination(dose.shape,process.pitch,p))
            if cache and not p.fwhm else None for p in planes]
     eps = 1e-8 if ideal else 1e-12
-    m,v,best_loss = 0.,0.,np.inf
+    m,v = 0.,0.
     history = []
     for i in range(steps+1):
         if cancel and cancel.is_set():
@@ -282,10 +282,8 @@ def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None
         if monitor:
             monitor(i,float(score),frame[0] if frame else None)
         history.append(float(score))
-        if score<best_loss:
-            best,best_loss = dose.copy(),score
         if progress:
-            status = "抽样 " + " / ".join(f"{nm:.2f}" for nm in dict.fromkeys(p.nm for p in active)) + " nm" if jitter else f"最佳 {best_loss:.6g}"
+            status = "抽样 " + " / ".join(f"{nm:.2f}" for nm in dict.fromkeys(p.nm for p in active)) + " nm" if jitter else "导出最后一步"
             progress(f"迭代 {i}/{steps}    {criterion.mode} {score:.6g}    {status}")
         if i==steps:
             break
@@ -295,5 +293,4 @@ def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None
             np.remainder(dose,2*np.pi,out=dose)
         else:
             np.clip(dose,0,255,out=dose)
-    # A low loss from one lucky wavelength does not rank different designs.
-    return (dose if jitter else best),history
+    return dose,history

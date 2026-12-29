@@ -9,11 +9,11 @@ from PIL import Image
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from optics import Plane,Process,objective
-from remote import parse_ssh,connect,exchange,remote_optimize
+from remote import parse_ssh,connect,probe_optimizer,remote_optimize
 
 
 def verify(login):
-    print("FFT / autograd",exchange(login))
+    print("FFT / autograd / wavelength jitter / phase replay",probe_optimizer(login))
     data = Path(__file__).resolve().with_name("result")
     with Image.open(data/"GT_LP.bmp") as image:
         dose = np.array(image)
@@ -22,11 +22,9 @@ def verify(login):
     with Image.open(data/"optics/ring.png") as image:
         ring = np.array(image,dtype=float)
     targets = [np.roll(ring*.5/ring.mean(),i*10,0) for i in range(3)]
-    best,history,_ = remote_optimize(login,proc,dose,planes,targets,3,1.,progress=print)
-    scores = [objective(proc,array,planes,targets,[None]*3,False)[0] for array in (dose,best)]
-    np.testing.assert_allclose(scores,[history[0],min(history)],rtol=.001,atol=1e-5)
-    if scores[1]>=scores[0]:
-        raise RuntimeError("本地复算 MSE 未下降。")
+    final,history,_ = remote_optimize(login,proc,dose,planes,targets,3,1.,progress=print)
+    scores = [objective(proc,array,planes,targets,[None]*3,False)[0] for array in (dose,final)]
+    np.testing.assert_allclose(scores,[history[0],history[-1]],rtol=.001,atol=1e-5)
     print(f"远程优化和本地复算通过，MSE {scores[0]:.6f} → {scores[1]:.6f}")
 
 
@@ -35,8 +33,9 @@ def main():
     parser.add_argument("ssh",help='例如 "ssh -p 2222 user@host"')
     parser.add_argument("--python",default="python3",help="服务器 Python 解释器")
     parser.add_argument("--device",default="cuda:0")
+    parser.add_argument("--transport",choices=("auto","exec","terminal"),default="auto")
     args = parser.parse_args()
-    login = replace(parse_ssh(args.ssh),python=args.python,device=args.device)
+    login = replace(parse_ssh(args.ssh),python=args.python,device=args.device,transport=args.transport)
     value = connect(login,inspect=True)
     print(f"服务器 {login.host} 端口 {login.port} 返回的主机指纹为 {value}")
     pin = input("请从可信控制台或管理员处核对并输入 SHA256 指纹，直接回车取消 ").strip()

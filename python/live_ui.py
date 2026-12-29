@@ -21,7 +21,7 @@ class Monitor:
         self.queue = SimpleQueue()
         line = row(parent,(0,12))
         self.values = []
-        for i,name in enumerate(["迭代进度","当前损失","最低损失","最佳步数"]):
+        for i,name in enumerate(["迭代进度","初始损失","当前损失","导出步数"]):
             line.columnconfigure(i,weight=1,uniform="metrics")
             box = tk.Frame(line,bg=NAV if i==2 else CARD,padx=15,pady=10)
             box.grid(row=0,column=i,sticky="nsew",padx=(0,8 if i<3 else 0))
@@ -67,9 +67,8 @@ class Monitor:
         self.steps = steps
         self.values_list = []
         self.frames = []
-        self.best = None
         self.heading.configure(text=f"损失曲线   /   {mode}")
-        self.info.configure(text=(f"{device}    ·    每 {interval} 步采样一次相位，拖动滑块可回看。最终文件采用最低损失对应的设计。"
+        self.info.configure(text=(f"{device}    ·    每 {interval} 步采样一次相位，拖动滑块可回看。只导出最后一步的设计。"
                                   if steps else "开启优化后可查看迭代历史。"))
         for value in self.values:
             value.configure(text="—")
@@ -92,8 +91,6 @@ class Monitor:
             except Empty:
                 break
             self.values_list.append(value)
-            if self.best is None or value<self.values_list[self.best]:
-                self.best = i
             if frame is not None:
                 self.frames.append((i,frame))
                 # Retain both ends and a bounded set of intermediate samples.
@@ -101,8 +98,7 @@ class Monitor:
                     self.frames = self.frames[::2]
             updated = True
         if updated:
-            best = self.best
-            values = [f"{i} / {self.steps}",f"{value:.6g}",f"{self.values_list[best]:.6g}",str(best)]
+            values = [f"{i} / {self.steps}",f"{self.values_list[0]:.6g}",f"{value:.6g}",str(self.steps)]
             for w,v in zip(self.values,values):
                 w.configure(text=v)
             self.bar.configure(value=i)
@@ -163,13 +159,12 @@ class Monitor:
             c.create_text(xy(i)[0],bottom+16,text=str(i),font=font(11),fill=MUTED)
         if len(a)>1:
             stride = max(1,len(a)//1500)
-            points = [xy(i) for i in sorted(set(range(0,len(a),stride))|{len(a)-1,self.best})]
+            points = [xy(i) for i in sorted(set(range(0,len(a),stride))|{len(a)-1})]
             c.create_polygon([(left,bottom),*points,(right,bottom)],fill="#e3f6f3")
             c.create_line(points,fill=TEAL,width=2)
         if not self.follow.get() and hasattr(self,"selected"):
             x,y = xy(min(len(a)-1,self.selected))
             c.create_line(x,top,x,bottom,dash=(4,4),fill=MUTED,tags="cursor")
             c.create_text(x,top-10,text=f"{a[self.selected]:.5g}",fill=NAV,font=font(11),tags="cursor")
-        for index,color in [(len(a)-1,TEAL),(self.best,"#df832c")]:
-            x,y = xy(index)
-            c.create_oval(x-4,y-4,x+4,y+4,fill=color,outline="white")
+        x,y = xy(len(a)-1)
+        c.create_oval(x-4,y-4,x+4,y+4,fill=TEAL,outline="white")

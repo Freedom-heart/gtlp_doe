@@ -1,4 +1,4 @@
-"""SSH password login with pinned server key and a single, temporary exec session."""
+"""Host-key-pinned SSH optimization with exec and gateway terminal transports."""
 import base64
 from dataclasses import dataclass,field,asdict
 import hashlib
@@ -29,12 +29,15 @@ class Login:
     device: str = "cuda:0"
     # Only consulted after a verified host reports partial authentication.
     continuation: Optional[Callable[[str], Optional[str]]] = field(default=None,repr=False,compare=False)
+    transport: str = "auto"
 
     def __post_init__(self):
+        if self.transport not in ("auto","exec","terminal"):
+            raise ValueError("不支持该 SSH 通道。")
         if (not self.host or not self.user or not 1<=self.port<=65535 or
                 any(c.isspace() for c in self.host+self.user)):
             raise ValueError("请检查主机名、端口和用户名。")
-        if not re.fullmatch(r"(?:/[\w.\-+]+/|/)?(?:[\w.\-+]+/)*python[\d.]*",self.python):
+        if not re.fullmatch(r"(?:/(?:[\w.\-+]+/)*)?python(?:\d+(?:\.\d+)*)?",self.python):
             raise ValueError("请填 python3 或 Linux 上 Python 解释器的绝对路径。")
         if not re.fullmatch("cpu|cuda:[0-9]+",self.device):
             raise ValueError("设备请填 cuda:0、cuda:1 或 cpu。")
@@ -127,6 +130,9 @@ def connect(login,inspect=False):
         _authenticate(tr,login)
         tr.set_keepalive(15)
         return tr
+    except EOFError as exc:
+        tr.close()
+        raise ConnectionError("SSH 网关在建立会话前断开，请核对实例是否运行、用户名和当前登录信息。") from exc
     except Exception:
         tr.close()
         raise
@@ -137,6 +143,8 @@ def connect(login,inspect=False):
 _BOOT = """
 import os,sys,tempfile,zipfile,runpy
 import torch,numpy,scipy
+if sys.argv[1].startswith('cuda:') and int(sys.argv[1].split(':')[1])>=torch.cuda.device_count():
+    raise RuntimeError('CUDA unavailable, check GPU index and CUDA_VISIBLE_DEVICES')
 device=torch.device(sys.argv[1])
 if device.type=='cuda':
     if not torch.cuda.is_available() or device.index>=torch.cuda.device_count():
@@ -189,7 +197,33 @@ def package(fp,proc,initial,planes,targets,steps,rate,criterion=Loss(),interval=
     return size
 
 
-def exchange(login,fp=None,size=0,shape=None,ideal=False,steps=0,cancel=None,progress=None,monitor=None,mode="MSE"):
+def validate_result(data,shape,ideal):
+    if len(data)!=int(np.prod(shape))*4:
+        raise ValueError("远端结果长度不符。")
+    result = np.frombuffer(data,"<f4").reshape(shape)
+    limit = 2*np.pi+1e-6 if ideal else 255
+    if not np.isfinite(result).all() or result.min()<0 or result.max()>limit:
+        raise ValueError("远端返回的相位或曝光灰度无效。")
+    return result
+
+
+def update(info,i,steps,value,mode,frame,monitor,progress,jitter):
+    if monitor:
+        monitor(i,value,frame)
+    if progress:
+        suffix = "波长抽样 · 导出最后一步" if jitter else "导出最后一步"
+        progress(f"{info} · {i}/{steps} · {mode} {value:.6g} · {suffix}")
+
+
+def use_terminal(login):
+    if login.transport!="auto":
+        return login.transport=="terminal"
+    return login.host.rstrip(".").lower().endswith(".paratera.com")
+
+
+def exchange(login,fp=None,size=0,shape=None,ideal=False,steps=0,cancel=None,progress=None,monitor=None,mode="MSE",jitter=False):
+    if cancel and cancel.is_set():
+        raise InterruptedError("已取消远端任务。")
     tr = connect(login)
     done = threading.Event()
     def watch():
@@ -200,6 +234,9 @@ def exchange(login,fp=None,size=0,shape=None,ideal=False,steps=0,cancel=None,pro
     if cancel:
         threading.Thread(target=watch,daemon=True).start()
     try:
+        if use_terminal(login):
+            from terminal_transport import terminal_exchange
+            return terminal_exchange(tr,login,fp,size,shape,ideal,steps,progress,monitor,mode,jitter)
         channel = tr.open_session(timeout=20)
         channel.settimeout(600)
         channel.exec_command(shlex.join([login.python,"-u","-c",_BOOT,login.device,str(size)]))
@@ -234,13 +271,11 @@ def exchange(login,fp=None,size=0,shape=None,ideal=False,steps=0,cancel=None,pro
         while block:=fp.read(262144):
             channel.sendall(block)
         history = []
-        best_score = float("inf")
         for i in range(steps+1):
             tag,num,value,h,w = line().split()
             if tag!="STEP" or int(num)!=i or not np.isfinite(float(value)):
                 raise ValueError("远端进度异常。")
             history.append(float(value))
-            best_score = min(best_score,history[-1])
             h,w = int(h),int(w)
             frame = None
             if (h,w)!=(0,0):
@@ -251,10 +286,7 @@ def exchange(login,fp=None,size=0,shape=None,ideal=False,steps=0,cancel=None,pro
                 if len(raw)!=h*w:
                     raise ValueError("远端相位预览不完整。")
                 frame = np.frombuffer(raw,np.uint8).reshape(h,w)
-            if monitor:
-                monitor(i,history[-1],frame)
-            if progress:
-                progress(f"{info} · {i}/{steps} · {mode} {history[-1]:.6g} · 最佳 {best_score:.6g}")
+            update(info,i,steps,history[-1],mode,frame,monitor,progress,jitter)
         dtype = np.dtype("<f4")
         expected = int(np.prod(shape))*dtype.itemsize
         if line()!=f"RESULT {expected}":
@@ -262,11 +294,9 @@ def exchange(login,fp=None,size=0,shape=None,ideal=False,steps=0,cancel=None,pro
         data = stream.read(expected)
         if len(data)!=expected or channel.recv_exit_status()!=0:
             raise ValueError("远端结果不完整，请重新运行。")
-        best = np.frombuffer(data,dtype).reshape(shape)
-        limit = 2*np.pi+1e-6 if ideal else 255
-        if not np.isfinite(best).all() or best.min()<0 or best.max()>limit:
-            raise ValueError("远端返回的相位或曝光灰度无效。")
-        return best,history,info
+        return validate_result(data,shape,ideal),history,info
+    except EOFError as exc:
+        raise ConnectionError("SSH 会话在传输期间关闭，请检查实例和通道。") from exc
     finally:
         done.set()
         tr.close()
@@ -277,4 +307,32 @@ def exchange(login,fp=None,size=0,shape=None,ideal=False,steps=0,cancel=None,pro
 def remote_optimize(login,proc,initial,planes,targets,steps,rate,cancel=None,progress=None,criterion=Loss(),monitor=None,interval=5):
     with tempfile.TemporaryFile() as fp:
         size = package(fp,proc,initial,planes,targets,steps,rate,criterion,interval if monitor else 0)
-        return exchange(login,fp,size,initial.shape,isinstance(proc,Ideal),steps,cancel,progress,monitor,criterion.mode)
+        return exchange(login,fp,size,initial.shape,isinstance(proc,Ideal),steps,cancel,progress,monitor,criterion.mode,
+                        jitter=any(p.fwhm for p in planes))
+
+
+def probe_optimizer(login):
+    """Exercise the real client and solver, including jitter, data return and live frames."""
+    from optics import Plane, sampled_planes, objective
+    process = Ideal((64,64),1.)
+    planes = [Plane(630,.15,None,25.,20.), Plane(630,.25,None,25.,20.)]
+    rng = np.random.default_rng(43)
+    initial = rng.uniform(.6,5.6,process.shape)
+    targets = [rng.random(process.shape) for _ in planes]
+    frames = []
+    def observe(step,value,frame):
+        if frame is not None:
+            if frame.shape!=initial.shape:
+                raise ValueError("SSH 相位预览尺寸不匹配。")
+            frames.append(step)
+    result,history,info = remote_optimize(login,process,initial,planes,targets,3,.02,
+                                          monitor=observe,interval=2)
+    if frames!=[0,2,3] or len(history)!=4 or np.array_equal(initial.astype("float32"),result):
+        raise RuntimeError("远端相位更新或监视数据异常。")
+    replay = np.random.default_rng(1227)
+    for _ in history:
+        sampled = sampled_planes(planes,replay)
+    score,_ = objective(process,result,sampled,targets,[None]*len(planes),False)
+    if not np.isclose(score,history[-1],rtol=2e-3,atol=1e-5):
+        raise RuntimeError(f"返回相位复算不一致：{score:.6g} / {history[-1]:.6g}")
+    return info

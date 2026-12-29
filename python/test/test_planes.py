@@ -57,7 +57,7 @@ class PlaneTests(unittest.TestCase):
                     self.assertAlmostEqual(mse,meta["planes"][i]["mse"])
                 verified = np.mean([p["mse"] for p in meta["planes"]])
                 self.assertAlmostEqual(verified, report["verified_loss"])
-                self.assertAlmostEqual(verified-min(meta["float_mse"]),report["quantization_delta"])
+                self.assertAlmostEqual(verified-meta["float_mse"][-1],report["quantization_delta"])
                 self.assertLess(verified,meta["float_mse"][0])
 
     def test_worker(self):
@@ -79,10 +79,10 @@ class PlaneTests(unittest.TestCase):
                 scores = []
                 with patch.object(DirectWrite, "forward", autospec=True,
                                   side_effect=DirectWrite.forward) as forward:
-                    best = solve(root,torch.device("cpu"),lambda i,v,f:scores.append(v))
+                    final = solve(root,torch.device("cpu"),lambda i,v,f:scores.append(v))
                 self.assertEqual(forward.call_count,5)
                 self.assertEqual(len(scores),5)
-                self.assertTrue(np.any(best!=np.rint(best)))
-                value,_ = objective(self.proc,best,planes,targets,[None]*len(planes),False)
-                self.assertAlmostEqual(value,min(scores),places=5)
+                self.assertTrue(np.any(final!=np.rint(final)))
+                value,_ = objective(self.proc,final,planes,targets,[None]*len(planes),False)
+                self.assertAlmostEqual(value,scores[-1],places=5)
                 self.assertLess(value,scores[0])

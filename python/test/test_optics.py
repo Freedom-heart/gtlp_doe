@@ -70,9 +70,9 @@ class OpticsTests(unittest.TestCase):
         eps = 1e-4
         diff = (self.loss(self.dose+eps*v)[0]-self.loss(self.dose-eps*v)[0])/(2*eps)
         np.testing.assert_allclose(diff,(grad*v).sum(),rtol=1e-6,atol=1e-10)
-        best,history = optimize(self.proc,self.dose,self.planes,self.targets,10,1.)
-        self.assertLess(min(history),history[0])
-        self.assertAlmostEqual(min(history),self.loss(best.astype(float))[0])
+        final,history = optimize(self.proc,self.dose,self.planes,self.targets,10,1.)
+        self.assertLess(history[-1],history[0])
+        self.assertAlmostEqual(history[-1],self.loss(final.astype(float))[0])
 
     def test_optional_autograd(self):
         try:
@@ -97,8 +97,8 @@ class OpticsTests(unittest.TestCase):
             source = folder/"input.bmp"
             Image.fromarray(self.dose.astype("uint8")).save(source)
             simulate(source,GT,LP,folder,self.planes,length=.016,targets=[source]*2,steps=4)
-            best = np.asarray(Image.open(folder/"optimized.bmp"))
-            h = self.proc.height(best)
+            final = np.asarray(Image.open(folder/"optimized.bmp"))
+            h = self.proc.height(final)
             np.testing.assert_allclose(h,np.load(folder/"height_um.npy"))
             np.testing.assert_allclose(self.planes[0].scale*h,np.load(folder/"01_phase_rad.npy"))
             with self.assertRaises(FileExistsError):

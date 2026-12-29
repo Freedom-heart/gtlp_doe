@@ -2,7 +2,21 @@
 
 GTLP Studio 用实测的灰度–深度关系（GT）和空间频率响应（LP），预测激光直写后 DOE 的高度与光场。给定目标光强图，还可以**直接优化每个像素的曝光灰度**，得到可送入直写机的 8 位 BMP。
 
-[下载 Windows x64 软件](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software/windows/GTLP-Studio.exe) · [下载案例包](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software/examples/quick-start.zip) · [完整源码和数据](https://github.com/Freedom-heart/gtlp_doe/archive/refs/heads/software.zip) · [安装与运行](docs/running.md)
+[下载 Windows x64 软件](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software-gpu/windows/GTLP-Studio.exe) · [下载案例包](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software-gpu/examples/quick-start.zip) · [完整源码和数据](https://github.com/Freedom-heart/gtlp_doe/archive/refs/heads/software-gpu.zip) · [安装与运行](docs/running.md)
+
+## 云端 GPU 版快速开始
+
+[SSH 设置、示例与故障排查](docs/cloud-gpu.md) · [核对 SHA-256](windows/SHA256SUMS)
+
+在 Windows 上设定参数并查看实时相位和损失。勾选 SSH 后，Linux 服务器用 PyTorch 执行迭代，桌面端接收最后一步的设计，完成复算并写入所选目录。本机无需 NVIDIA 显卡。也可不勾选 SSH，直接使用本机 CPU。
+
+1. 打开「加工与光场」，选择「理想相位设计」，或在「实测 GT / LP 直写」勾选「优化曝光 BMP」。
+2. 添加目标图，设置波长、距离和迭代次数。到「计算设备」勾选 SSH，粘贴平台指令并解析，核对主机指纹，输入密码和远端 Python 绝对路径。
+3. 选 `cuda:0`，点击「登录并测试计算」。看到预期显卡型号后选择空目录，开始优化。
+
+**统一导出末步。** 设定 1000 步时，导出第 1000 次更新后的相位或曝光图。第 0 步是初值。中间缩略图可回看，损失曲线保留在 `loss.csv`。固定波长、波长扰动、各损失函数和两种计算设备遵循同一规则。
+
+仓库原有的案例、截图及预生成文件保留为历史参考，部分旧报告中的字段名或结果可能有差异。新版字段见[结果说明](docs/cloud-gpu.md#输出文件)。
 
 ## 光源线宽
 
@@ -10,7 +24,7 @@ GTLP Studio 用实测的灰度–深度关系（GT）和空间频率响应（LP�
 
 ## 2 mm 平面波 DOE 与 Dose 验证
 
-[下载 2 mm 案例包](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software/examples/1227-2mm.zip) · [查看结果和复算步骤](examples/1227/2mm/README.md)
+[下载 2 mm 案例包](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software-gpu/examples/1227-2mm.zip) · [查看结果和复算步骤](examples/1227/2mm/README.md)
 
 1 μm 设计网格，0.5 μm 曝光，每个灰度复制成 2×2。单距离 30 mm 和双距离 30、50 mm 分别训练 1000 步。在「加工与光场 → 验证 Dose…」中载入案例或自己的 8 位曝光图，可独立预测高度、相位和光强。
 
@@ -18,7 +32,7 @@ GTLP Studio 用实测的灰度–深度关系（GT）和空间频率响应（LP�
 
 从 [data2.0](https://github.com/Freedom-heart/gtlp_doe/releases/tag/data2.0) 的二维 GT 和一维 LP 提取 35 个灰度点和 9 段响应。下图为第二张 DOE 在三种平面波分别照明时的预测结果。每个波长对应两个观测距离，六幅光强共用一张曝光图。
 
-[1227 标定、取样窗与操作说明](examples/1227/README.md) · [下载 1227 体验包](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software/examples/1227-studio.zip) · [单平面 BMP](examples/1227/single/optimized.bmp) · [双平面 BMP](examples/1227/dual/optimized.bmp)
+[1227 标定、取样窗与操作说明](examples/1227/README.md) · [下载 1227 体验包](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software-gpu/examples/1227-studio.zip) · [单平面 BMP](examples/1227/single/optimized.bmp) · [双平面 BMP](examples/1227/dual/optimized.bmp)
 
 ![1227 三波长双平面模拟光强](examples/1227/dual.png)
 
@@ -39,7 +53,7 @@ GTLP Studio 用实测的灰度–深度关系（GT）和空间频率响应（LP�
 1. 在「加工与光场 → 光学设置」选「实测 GT / LP 直写」，载入 [GT_LP.bmp](python/test/result/GT_LP.bmp)、[GT.mat](python/test/result/GT.mat) 和 [LP.mat](python/test/result/LP.mat)。
 2. 设 pitch 为 **0.5 μm**，L 留空，选平面波，波长 650 nm，d₂ 为 1 mm，折射率留空。先关闭「优化曝光 BMP」，选择空目录运行，查看[初始高度、相位与光强](python/test/result/optics/forward)。
 3. 换一个空目录，勾选「优化曝光 BMP」。在「目标与损失」追加 [ring.png](python/test/result/optics/ring.png)，选 MSE，目标均值 50%，迭代 30 步，学习率 1。使用本机 CPU，点击「开始优化」。
-4. 在「迭代监视」查看损失和相位。完成后核对 [loss.csv](python/test/result/optics/optimized/loss.csv) 和 [simulation.json](python/test/result/optics/optimized/simulation.json)。本例最佳步数为 30，曝光文件是 [optimized.bmp](python/test/result/optics/optimized/optimized.bmp)。
+4. 在「迭代监视」查看损失和相位。完成后核对 [loss.csv](python/test/result/optics/optimized/loss.csv) 和 [simulation.json](python/test/result/optics/optimized/simulation.json)。本例导出第 30 步，曝光文件是 [optimized.bmp](python/test/result/optics/optimized/optimized.bmp)。
 
 [逐像素计算示例与 PyTorch 代码](docs/optimization.md) · [一键复现脚本](python/test/optics_demo.py) · [界面与输出字段](docs/optics.md)
 
@@ -58,13 +72,13 @@ flowchart TD
     I --> M
     M --> B["反向求梯度 → Adam 更新 → 限幅到 0–255"]
     B --> D
-    M --> Q["固定波长取最低损失，波长扰动取末步"]
+    M --> Q["完成指定更新次数，取末步浮点灰度"]
     Q -->|训练结束| S["取整一次，生成 8 位 optimized.bmp"]
     S --> O["按实际 BMP 灰度复算各面，报告量化误差"]
 ```
 
 - **训练**使用浮点 D，梯度从光强误差经衍射、相位、高度、GT 和 LP 传回 D。每次 Adam 更新后把 D 限制在 0～255。
-- **导出**时仅取整一次，固定波长下选择浮点损失最低的一步。「迭代监视」与 `loss.csv` 记录浮点损失。圆环案例的浮点 MSE 为 0.01185422，最终 BMP 复算为 0.01184546，变化为 −0.00000876。
+- **导出**时仅取整一次，采用最后一次更新的浮点灰度。「迭代监视」与 `loss.csv` 记录浮点损失。圆环案例的浮点 MSE 为 0.01185422，最终 BMP 复算为 0.01184546，变化为 −0.00000876。
 - **多波长、多平面**共用一张曝光图和同一份预测高度，各配置按波长、入射波和距离分别传播。默认最小化各面 MSE 的算术平均，也可选 RRMSD、目标区域能量或[自定义损失](docs/optics.md#损失函数与能量)。
 
 [完整公式、梯度实现与源码位置](docs/optimization.md) · [多平面训练 Notebook](python/test/optimize_gtlp.ipynb)
