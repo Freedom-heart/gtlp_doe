@@ -1,5 +1,9 @@
 # GTLP Studio · 灰度光刻标定与 DOE 设计
 
+**[正式 RGB 优化与复现](docs/rgb-replay.md)** · [鹦鹉输入](docs/rgb/Parrot.png) · [三圆输入](docs/rgb/Circles.png)
+
+「加工与光场」支持留空初始 BMP，独立设置设计与加工间距。选择「目标与损失 → 正式 RGB」预设后，可直接导入彩色 PNG，在云端进行多轮相位反传与 Dose 联合优化，查看三色合成结果。
+
 **[新版操作说明 · 按高度限制 Dose 与 SSH 自动查找 Python](docs/dose-bounds.md)**
 
 GTLP Studio 用实测的灰度–深度关系（GT）和空间频率响应（LP），预测激光直写后 DOE 的高度与光场。给定目标光强图，还可以**直接优化每个像素的曝光灰度**，得到可送入直写机的 8 位 BMP。

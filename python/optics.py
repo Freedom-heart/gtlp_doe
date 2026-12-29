@@ -167,11 +167,26 @@ def propagate(field,H,adjoint=False):
     return fft.ifft2(spectrum,overwrite_x=True)[y:-y,x:-x].copy()
 
 
+def exposure_factor(pitch, exposure_pitch=None):
+    """An integer replication preserves both the design pixels and the field size."""
+    if not np.isfinite(pitch) or pitch<=0:
+        raise ValueError("设计 pitch 必须为正。")
+    if exposure_pitch is None:
+        return 1
+    if not np.isfinite(exposure_pitch) or exposure_pitch<=0:
+        raise ValueError("加工 pitch 必须为正。")
+    ratio=pitch/exposure_pitch
+    if not np.isfinite(ratio) or ratio<1 or not np.isclose(ratio,round(ratio),rtol=1e-9):
+        raise ValueError("设计 pitch 必须是加工 pitch 的正整数倍，例如 1 → 0.5 μm。")
+    return round(ratio)
+
+
 class Process:
-    def __init__(self,gt_file,lp_file,shape,pitch):
+    def __init__(self,gt_file,lp_file,shape,pitch,*,exposure_pitch=None):
         if not np.isfinite(pitch) or pitch<=0:
             raise ValueError("曝光 pitch 必须为正。")
         self.shape,self.pitch = tuple(shape),pitch
+        self.exposure_pitch = pitch/exposure_factor(pitch,exposure_pitch)
         from converter import GTModel, load_lp
         self.gt = g = GTModel(gt_file)
         lp = load_lp(lp_file)
@@ -180,8 +195,8 @@ class Process:
         if lp.pattern_id and g.pattern_id and g.pattern_id!=lp.pattern_id:
             raise ValueError("标定图案不匹配。")
         for m in (g,lp):
-            if m.pixel_um is not None and not np.isclose(pitch,m.pixel_um):
-                raise ValueError(f"pitch 与标定曝光像素 {m.pixel_um:g} μm 不符。请核对 L 和 BMP 列数。")
+            if m.pixel_um is not None and not np.isclose(self.exposure_pitch,m.pixel_um):
+                raise ValueError(f"加工 pitch 与标定曝光像素 {m.pixel_um:g} μm 不符。请检查加工间距。")
         self.cutoff = lp.f_max
         # Same response, DC and out-of-band policy as phase conversion.
         _,response,band = lp._prepare(np.zeros(shape,np.float32),pitch)

@@ -176,7 +176,12 @@ def package(fp,proc,initial,planes,targets,steps,rate,criterion=Loss(),interval=
         raise ValueError("每个观测面需提供一张目标强度图。")
     from optics import height_window
     job = dict(window=height_window(proc,height_bounds),pitch=proc.pitch,criterion=asdict(criterion),preview_every=interval,planes=[asdict(p) for p in planes],steps=steps,rate=rate)
-    with zipfile.ZipFile(fp,"w") as archive:
+    if initial is None:
+        from converter import convert_array
+        p=planes[0]
+        angles=np.linspace(0,2*np.pi,81,dtype=np.float32).reshape(1,-1)
+        job["rgb_lut"]=convert_array(proc.gt,angles,"phase",p.nm,p.n,1.).ravel().tolist()
+    with zipfile.ZipFile(fp,"w",compression=zipfile.ZIP_DEFLATED,compresslevel=1) as archive:
         def add(name,data):
             with archive.open(name,"w",force_zip64=True) as out:
                 np.save(out,data,allow_pickle=False)
@@ -188,7 +193,10 @@ def package(fp,proc,initial,planes,targets,steps,rate,criterion=Loss(),interval=
                              limits=list(map(float,gt.dose_limits)),coeff=gt.forward_coeff.tolist())
             add("response.npy",proc.response.astype("float32"))
         archive.writestr("job.json",json.dumps(job))
-        add("start.npy",initial)
+        if initial is None:
+            archive.write(Path(__file__).with_name("rgb_solver.py"),"rgb_solver.py")
+        else:
+            add("start.npy",initial)
         for i,target in enumerate(targets):
             add(f"t{i}.npy",target.astype("float32"))
             if "energy" in criterion.names:
@@ -321,7 +329,7 @@ def exchange(login,fp=None,size=0,shape=None,ideal=False,steps=0,cancel=None,pro
 def remote_optimize(login,proc,initial,planes,targets,steps,rate,cancel=None,progress=None,criterion=Loss(),monitor=None,interval=5,height_bounds=None):
     with tempfile.TemporaryFile() as fp:
         size = package(fp,proc,initial,planes,targets,steps,rate,criterion,interval if monitor else 0,height_bounds)
-        return exchange(login,fp,size,initial.shape,isinstance(proc,Ideal),steps,cancel,progress,monitor,criterion.mode,
+        return exchange(login,fp,size,proc.shape,isinstance(proc,Ideal),steps,cancel,progress,monitor,criterion.mode,
                         jitter=any(p.fwhm for p in planes))
 
 

@@ -22,10 +22,10 @@ if __name__ == "__main__":
     run(["--clean", "--onefile", "--windowed", "--noupx", "--noconfirm",
          "--copy-metadata", "paramiko", "--hidden-import", "terminal_transport", *binaries,
          "--name", "GTLP-Studio", "--icon", str(source/"studio.ico"),
-         "--distpath", str(source.parent/"windows"), "--workpath", str(source.parent/"outputs/build"),
+         "--distpath", os.environ.get("GTLP_DIST",str(source.parent/"windows")), "--workpath", str(source.parent/"outputs/build"),
          "--specpath", str(source.parent/"outputs"),
          "--add-data", str(source.parent/"examples/0920/review.json")+";examples/0920",
          "--add-data", str(source.parent/"examples/patterns/0.5um/pattern.json")+";examples/patterns/0.5um",
-         *[arg for name in ("studio.ico","optics.py","torch_process.py","gpu_worker.py","losses.py")
+         *[arg for name in ("studio.ico","optics.py","torch_process.py","gpu_worker.py","losses.py","rgb_solver.py")
            for arg in ("--add-data",str(source/name)+";.")],
          str(source/"app.py")])

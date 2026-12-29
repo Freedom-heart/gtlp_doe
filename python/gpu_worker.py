@@ -13,6 +13,9 @@ from torch_process import DirectWrite, Observation
 def solve(folder,device,report=None,cancel=None):
     job = json.loads((folder/"job.json").read_text(encoding="utf8"))
     planes = [Plane(**item) for item in job["planes"]]
+    if "rgb_lut" in job:
+        from rgb_solver import solve_rgb
+        return solve_rgb(folder,job,planes,device,report,cancel)
     criterion = Loss(**job.get("criterion",{}))
     window=job.get('window')
     interval = job.get("preview_every",0)
