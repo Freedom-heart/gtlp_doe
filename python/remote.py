@@ -177,7 +177,8 @@ def package(fp,proc,initial,planes,targets,steps,rate,criterion=Loss(),interval=
     from optics import height_window
     job = dict(window=height_window(proc,height_bounds),pitch=proc.pitch,criterion=asdict(criterion),preview_every=interval,planes=[asdict(p) for p in planes],steps=steps,rate=rate)
     if criterion.helix:
-        job["start_gray"]=float(initial)
+        if np.isscalar(initial):
+            job["start_gray"]=float(initial)
     elif initial is None:
         from converter import convert_array
         p=planes[0]
@@ -187,7 +188,7 @@ def package(fp,proc,initial,planes,targets,steps,rate,criterion=Loss(),interval=
         def add(name,data):
             with archive.open(name,"w",force_zip64=True) as out:
                 np.save(out,data,allow_pickle=False)
-        for name in ("gpu_worker.py","torch_process.py","optics.py","losses.py"):
+        for name in ("gpu_worker.py","torch_process.py","optics.py","losses.py","pyramid.py"):
             archive.write(Path(__file__).with_name(name),name)
         if not isinstance(proc,Ideal):
             gt = proc.gt
@@ -196,11 +197,10 @@ def package(fp,proc,initial,planes,targets,steps,rate,criterion=Loss(),interval=
             add("response.npy",proc.response.astype("float32"))
         archive.writestr("job.json",json.dumps(job))
         if criterion.helix:
-            for name in ("helix.py","rgb_solver.py"):
-                archive.write(Path(__file__).with_name(name),name)
-        elif initial is None:
+            archive.write(Path(__file__).with_name("helix.py"),"helix.py")
+        if criterion.helix or criterion.rgb_profile or initial is None:
             archive.write(Path(__file__).with_name("rgb_solver.py"),"rgb_solver.py")
-        else:
+        if initial is not None and not np.isscalar(initial):
             add("start.npy",initial)
         for i,target in enumerate(targets):
             add(f"t{i}.npy",target.astype("float32"))

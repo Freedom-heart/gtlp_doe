@@ -317,18 +317,31 @@ def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None
     eps = 1e-8 if ideal else 1e-12
     m,v = 0.,0.
     history = []
+    from pyramid import penalty,stages,resize,smooth
+    shape=dose.shape
+    plan=stages(shape,steps,criterion.multiscale)
     from losses import batches
     for i,ids in enumerate(batches(len(planes),criterion,steps)):
         if cancel and cancel.is_set():
             raise ValueError("已停止优化。")
+        if i in plan:
+            level=plan[i]
+            dose=resize(dose,level)
+            stage_targets=[smooth(a,level) for a in targets]
+            m,v,start=0.,0.,i
         frame = []
         capture = monitor is not None and (i%interval==0 or i==steps)
         active = sampled_planes(planes,rng) if jitter else planes
         def inspect_height(h):
             if capture:
                 frame.append(sample_phase(h,scale))
-        score,grad = objective(process,dose,[active[j] for j in ids],
-                               [targets[j] for j in ids],[ops[j] for j in ids],i<steps,criterion,inspect_height)
+        score,grad = objective(process,resize(dose,shape),[active[j] for j in ids],
+                               [stage_targets[j] for j in ids],[ops[j] for j in ids],i<steps,criterion,inspect_height)
+        if criterion.smooth_weight:
+            cost,g=penalty(resize(dose,shape),window,criterion.smooth_weight,True)
+            score+=cost
+            if i<steps:
+                grad+=g
         if monitor:
             monitor(i,float(score),frame[0] if frame else None)
         history.append(float(score))
@@ -337,8 +350,9 @@ def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None
             progress(f"迭代 {i}/{steps}    {criterion.mode} {score:.6g}    {status}")
         if i==steps:
             break
+        grad=resize(grad,level,adjoint=True)
         m,v = .9*m+.1*grad,.999*v+.001*grad**2
-        dose -= rate*(m/(1-.9**(i+1)))/(np.sqrt(v/(1-.999**(i+1)))+eps)
+        dose -= rate*(m/(1-.9**(i-start+1)))/(np.sqrt(v/(1-.999**(i-start+1)))+eps)
         if ideal:
             np.remainder(dose,2*np.pi,out=dose)
         else:

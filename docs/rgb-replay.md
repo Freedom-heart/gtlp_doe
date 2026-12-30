@@ -1,5 +1,7 @@
 # 正式 RGB 设计与复现
 
+复现旧实验请保留多轮 GS、17 次反传、关闭多尺度、Dose 平滑权重 0、每步抽取条件数 0。更换初值后不再使用该预设的 GS 候选相位投影。三个独立灰度目标的赵钱孙案例采用常规方案，详见[初始化与多尺度设置](multiscale.md)。
+
 [下载 Windows EXE](../windows/GTLP-Studio.exe) · [鹦鹉目标](rgb/Parrot.png) · [三圆目标](rgb/Circles.png) · [1227 GT](../examples/1227/calibration/GT.mat) · [1227 LP](../examples/1227/calibration/LP.mat)
 
 ## 运行

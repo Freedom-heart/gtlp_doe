@@ -5,6 +5,7 @@ import select
 from pathlib import Path
 import numpy as np
 import torch
+from pyramid import stages,resize,smooth,transition,regularize
 from optics import Plane, Ideal, sampled_planes
 from losses import Loss,sample_phase
 from torch_process import DirectWrite, Observation
@@ -16,7 +17,7 @@ def solve(folder,device,report=None,cancel=None):
     if job.get("criterion",{}).get("helix"):
         from helix import solve_helix
         return solve_helix(folder,job,planes,device,report,cancel)
-    if "rgb_lut" in job:
+    if "rgb_lut" in job or job.get("criterion",{}).get("rgb_profile"):
         from rgb_solver import solve_rgb
         return solve_rgb(folder,job,planes,device,report,cancel)
     criterion = Loss(**job.get("criterion",{}))
@@ -64,7 +65,7 @@ def solve(folder,device,report=None,cancel=None):
     adam = torch.optim.Adam([gray],lr=job["rate"],eps=1e-8 if ideal else 1e-12)
     def evaluate(x,ids,backward,capture=False):
         with torch.set_grad_enabled(backward):
-            height = height_of(x)
+            height = height_of(resize(x,shape))
             leaf = height.detach().requires_grad_(backward)
             score = x.new_zeros(())
             active = sampled_planes(planes,rng) if jitter else planes
@@ -77,6 +78,9 @@ def solve(folder,device,report=None,cancel=None):
                     target = torch.from_numpy(np.load(folder/f"t{j}.npy"))
                     if "energy" in criterion.names:
                         mask = torch.from_numpy(np.load(folder/f"mask{j}.npy"))
+                if stream and level!=shape:
+                    target=smooth(target,level)
+                    mask=None
                 if view is None:
                     view = Observation(process,p)
                     view.H = view.H.to(torch.complex64)
@@ -91,9 +95,19 @@ def solve(folder,device,report=None,cancel=None):
                     view.to(cache)
             if backward:
                 height.backward(leaf.grad)
+            if criterion.smooth_weight:
+                score+=regularize(x,shape,window,criterion.smooth_weight,backward)
         return score.item(),sample_phase(height,scale) if capture else None
     from losses import batches
+    plan=stages(shape,steps,criterion.multiscale)
+    original=views
     for i,ids in enumerate(batches(len(planes),criterion,steps)):
+        if i in plan:
+            level=plan[i]
+            if level!=tuple(gray.shape):
+                gray=transition(gray,level,adam)
+            views=original if level==shape or stream else [
+                (view,smooth(target,level),None) for view,target,_ in original]
         adam.zero_grad(set_to_none=True)
         capture = interval and (i%interval==0 or i==steps)
         score,frame = evaluate(gray,ids,i<steps,capture)

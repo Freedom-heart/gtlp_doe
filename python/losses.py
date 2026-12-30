@@ -102,8 +102,14 @@ class Loss:
     batch: int = 0
     seed: int = 1227
     helix: bool = False
+    multiscale: bool = False
+    smooth_weight: float = 0.
+    rgb_profile: bool = False
+    gs_passes: int = 17
 
     def __post_init__(self):
+        if not np.isfinite(self.smooth_weight) or self.smooth_weight<0:
+            raise ValueError("Dose 平滑权重应为有限非负值。")
         if type(self.batch) is not int or self.batch < 0 or type(self.seed) is not int or self.seed < 0:
             raise ValueError("抽样数量和种子应为非负整数。")
         if self.helix and self.mode != PSF:

@@ -26,6 +26,8 @@ if __name__ == "__main__":
          "--specpath", str(source.parent/"outputs"),
          "--add-data", str(source.parent/"examples/0920/review.json")+";examples/0920",
          "--add-data", str(source.parent/"examples/patterns/0.5um/pattern.json")+";examples/patterns/0.5um",
-         *[arg for name in ("studio.ico","optics.py","torch_process.py","gpu_worker.py","losses.py","rgb_solver.py","helix.py")
+         *[arg for name in ("GT.mat","LP.mat","t1.png","t2.png","t3.png")
+           for arg in ("--add-data",str(source/"demo_3lam"/name)+";demo_3lam")],
+         *[arg for name in ("studio.ico","optics.py","torch_process.py","gpu_worker.py","losses.py","rgb_solver.py","helix.py","pyramid.py")
            for arg in ("--add-data",str(source/name)+";.")],
          str(source/"app.py")])

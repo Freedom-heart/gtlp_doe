@@ -15,6 +15,8 @@ from PIL import Image,ImageTk,ImageOps
 from optics import (Plane,Ideal,Process,method,optimize,spectrum,spectral_intensity,
                     sampled_planes,exposure_factor,height_window)
 from ssh_ui import RemotePanel
+from initialization import Start,METHODS,CONSTANT,RANDOM,BACK,GS,LENS,FOCI,CUSTOM,initialize,constant
+from pyramid import stages
 from losses import Loss,PRESETS,PSF,batches
 from dataclasses import replace
 
@@ -186,47 +188,37 @@ def design_side(size,pitch,length):
 
 
 def initial_dose(proc,planes,images,bounds,cancel):
-    """Deterministic chirped back-projection, using only the design grid."""
-    from optics import kernel,propagate,phasor,illumination
-    field=np.zeros(proc.shape,np.complex64)
-    y,x=[(np.arange(n)-(n-1)/2)*proc.pitch for n in proc.shape]
-    y=y[:,None]
-    for i,(p,target) in enumerate(zip(planes,images)):
-        if cancel and cancel.is_set():
-            raise InterruptedError("已停止初始化。")
-        chirp=np.pi*((.35+.16*(i%5))*x*x+(.73-.11*(i%5))*y*y+.17*x*y)/(p.nm*max(abs(p.mm),.001))
-        back=propagate(np.sqrt(target)*phasor(chirp),kernel(proc.shape,proc.pitch,p),True)
-        field+=phasor(np.angle(back*np.conj(illumination(proc.shape,proc.pitch,p))))
-    lo,hi=height_window(proc,bounds) or (0,255)
-    levels=np.arange(lo,hi+1,dtype=float)
-    heights=proc.gt.max_depth_um-proc.gt.dose_to_depth(levels)
-    order=np.argsort(heights)
-    h=heights[order]
-    span=min(2*np.pi/planes[0].scale,h[-1]-h[0])
-    base=np.clip(1.,h[0],h[-1]-span)
-    desired=base+np.remainder(np.angle(field),2*np.pi)*(span/(2*np.pi))
-    return np.interp(desired,h,levels[order])
+    return initialize(proc,planes,images,bounds,cancel,Start(BACK))
 
 
 def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,rate=1.,cancel=None,
              ideal_size=None,login=None,progress=None,criterion=Loss(),monitor=None,interval=5,
              *,verify=False,repeat=1,arrays=True,height_bounds=None,design_size=None,exposure_pitch=None,
-             rgb_peak=None):
+             rgb_peak=None,start=None):
     jitter = any(p.fwhm for p in planes)
     ideal = ideal_size is not None
     direct=bool(steps and not ideal)
     rgb=rgb_peak is not None
     dh=steps and criterion.helix
+    if steps:
+        if start is None:
+            start=(Start(CUSTOM) if bmp and direct else Start(CONSTANT) if dh else
+                   Start(GS) if rgb else Start(CONSTANT,np.pi) if ideal else Start(BACK))
+        if direct and bool(bmp)!=(start.mode==CUSTOM):
+            raise ValueError("自定义初始化需选择曝光文件。选择其他初始化时，请先清空初始 BMP。")
+        criterion=replace(criterion,rgb_profile=rgb,gs_passes=start.passes)
+        if ideal and criterion.smooth_weight:
+            raise ValueError("Dose 平滑仅用于实测直写。")
     if dh:
         expected=[Plane(630.,30.,None,d) for d in helix_distances()]
-        if (not direct or rgb or bmp or targets or not login or not login.device.startswith("cuda")
+        if (not direct or rgb or targets or not login or not login.device.startswith("cuda")
                 or planes!=expected or rate!=1.5 or height_bounds!=(.5,2.5)):
-            raise ValueError("请重新选择旋转双光斑预设，使用 SSH CUDA，初始 BMP 和目标列表均留空。")
+            raise ValueError("请重新选择旋转双光斑预设，使用 SSH CUDA，目标列表留空。")
     if rgb:
         if not np.isfinite(rgb_peak) or rgb_peak<=0:
             raise ValueError("请设置正的 RGB 强度上限。")
-        if not direct or bmp or not login or not login.device.startswith("cuda"):
-            raise ValueError("正式 RGB 模式需要直写优化、初始 BMP 留空并选择 SSH CUDA。")
+        if not direct or not login or not login.device.startswith("cuda"):
+            raise ValueError("正式 RGB 模式需要直写优化和 SSH CUDA。")
         if (len(planes)!=3 or any(p.source_mm or p.fwhm or p.mm!=planes[0].mm or p.mm<=0 for p in planes)
                 or [p.nm for p in planes]!=[650,520,450] or criterion.mode!="MSE" or rate!=1.5):
             raise ValueError("正式 RGB 需要 650 520 450 nm 平面波、同一正距离、无扰动、MSE 和初始学习率 1.5。")
@@ -265,6 +257,8 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
     design_shape=(rows,cols)
     design_pitch=pitch
     factor=exposure_factor(pitch,exposure_pitch)
+    if steps:
+        plan=stages(design_shape,steps,criterion.multiscale)
     if dh and (design_shape!=(2000,2000) or pitch!=1 or factor!=2):
         raise ValueError("双光斑复现要求 N=2000，设计 1 μm，加工 0.5 μm。")
     if rgb and (rows%2 or any(method(design_shape,pitch,p)!="RSC" for p in planes)):
@@ -302,20 +296,14 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             if "energy" in criterion.names and np.ptp(target)==0:
                 raise ValueError("目标图为均匀亮度，无法划分目标能量区域。请换图或使用 MSE。")
             images.append(target if rgb else normalize_target(target,criterion))
-        if ideal:
-            dose = np.full((rows,cols),np.pi)
-        elif dh:
-            from scipy.optimize import brentq
-            lo,hi=height_window(proc,height_bounds)
-            def offset(gray):
-                return float(proc.gt.max_depth_um-proc.gt.dose_to_depth(np.array([gray*proc.response[0,0]]))[0])-1
-            if offset(lo)*offset(hi)>0:
-                raise ValueError("此 GT / LP 不能在灰度范围内产生 1 μm 初值。")
-            dose=start_gray=brentq(offset,lo,hi)
-        elif dose is None and not rgb:
-            if progress:
-                progress("由目标反向传播生成初始 Dose…")
-            dose=initial_dose(proc,planes,images,height_bounds,cancel)
+        start_gray=None
+        if rgb and start.mode==GS:
+            dose=None  # use the original CUDA multi-wavelength projection
+        elif dh and start.mode==CONSTANT:
+            dose=start_gray=constant(proc,height_bounds,start.value)
+        else:
+            init_targets=(helix_target(rows,pitch,k) for k in range(len(planes))) if dh else images
+            dose=initialize(proc,planes,init_targets,height_bounds,cancel,start,dose,progress)
         if login:
             from remote import remote_optimize
             dose,history,device = remote_optimize(login,proc,dose,planes,images,steps,rate,cancel,progress,criterion,monitor,interval,height_bounds)
@@ -357,7 +345,7 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             height_min_um=float(height.min()),height_max_um=float(height.max()),
             arrays=arrays,target_mean=criterion.target_mean if targets else None)
     if steps:
-        if criterion.mode=="MSE":
+        if criterion.mode=="MSE" and not criterion.smooth_weight:
             metadata["phase_mse" if ideal else "float_mse"] = history
         metadata["optimization"] = dict(steps=steps,learning_rate=rate,mode=criterion.mode,
             expression=criterion.expression,energy_goal=criterion.goal,preview_interval=interval,
@@ -367,19 +355,28 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
         metadata["optimization"].update(batch_size=criterion.batch,batch_seed=criterion.seed,
             sampling="shuffle_deck" if 0<criterion.batch<len(planes) else "all",
             conditions=[asdict(p) for p in planes])
+        cfg=asdict(start)
+        cfg["phase_file"]=Path(start.phase_file).name if start.phase_file else None
+        metadata["initialization"]={BACK:"chirp_backprojection",GS:"gs",CONSTANT:"constant",
+            RANDOM:"random",LENS:"lens",FOCI:"multifocal",CUSTOM:"phase_file" if ideal else "bmp"}[start.mode]
+        metadata["optimization"].update(initial=cfg,multiscale=criterion.multiscale,
+            smooth_weight=criterion.smooth_weight,
+            stages=[dict(first_step=i+1,shape=list(shape)) for i,shape in plan.items()])
         if dh:
-            metadata["initialization"]="uniform_height_1um"
+            if start.mode==CONSTANT and start.value==1:
+                metadata["initialization"]="uniform_height_1um"
             metadata["optimization"].update(initial_gray=start_gray,profile=DH,sigma_um=9,
                 separation_um=150,angle_deg=[-75,75],target_mean=None,schedule="cosine",
                 lr_min=.055,energy_weight=.15,preview_indices=list(range(1,82,10)))
         if rgb:
-            metadata["initialization"]="rgb_gs17_projection81"
-            metadata["optimization"].update(target_mean=None,rgb_peak=rgb_peak,offset_um=1.,
-                reverse_passes=17,phase_candidates=81,schedule="cosine",lr_min=.055)
+            if start.mode==GS:
+                metadata["initialization"]=f"rgb_gs{start.passes}_projection81"
+            metadata["optimization"].update(target_mean=None,rgb_peak=rgb_peak,offset_um=1. if start.mode==GS else None,
+                reverse_passes=start.passes if start.mode==GS else None,phase_candidates=81 if start.mode==GS else None,schedule="cosine",lr_min=.055)
         if height_bounds is not None:
             metadata["optimization"].update(height_bounds_um=list(height_bounds),
                 dose_bounds=list(limits),**report)
-        if criterion.mode=="MSE":
+        if criterion.mode=="MSE" and not criterion.smooth_weight:
             metadata["optimization"]["final_mse"] = history[-1]
         if jitter:
             metadata["optimization"]["seed"] = 1227
@@ -455,7 +452,7 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
             verified = float(np.mean([m["loss"] for m in metadata["planes"]]))
             metadata["optimization"]["preview_loss" if dh else "verified_loss"] = verified
             metadata["optimization"]["preview_mse" if dh else "verified_mse"] = float(np.mean([m["mse"] for m in metadata["planes"]]))
-            if not ideal and not jitter and factor==1:
+            if not ideal and not jitter and factor==1 and not criterion.smooth_weight:
                 metadata["optimization"]["quantization_delta"] = verified - history[-1]
         (dest/"simulation.json").write_text(json.dumps(metadata,indent=2,ensure_ascii=False,allow_nan=False),encoding="utf-8")
         files = list(dest.iterdir())
@@ -476,6 +473,8 @@ def simulate(bmp,gt,lp,folder,planes,pitch=None,length=None,targets=(),steps=0,r
                        f" → 8 位 {verified:.5g}（Δ {verified-history[-1]:+.3g}）")
             if factor>1:
                 summary=f"设计损失 {history[-1]:.5g} · 加工 {cols} × {rows} px · {pitch:g} μm · 复算 {verified:.5g}"
+    if steps and criterion.smooth_weight:
+        summary=f"末步含平滑损失 {history[-1]:.5g} · 加工光学损失 {verified:.5g}"
     if height_bounds is not None:
         flag='通过' if report['height_passed'] else f"越界 {report['outside_pixels']} px ({report['outside_fraction']:.4%})"
         summary=f'Dose {limits[0]}–{limits[1]} · 高度 {height.min():.5g}–{height.max():.5g} μm · {flag}'
@@ -505,16 +504,20 @@ class SimulationPage(Page):
         self.verifier = None
         ttk.Button(mode_line,text="验证 Dose…",command=self.open_verifier).pack(side="right",padx=8)
         self.inputs = box = card(setup,"输入与保存")
+        line=row(box)
+        self.demo_btn=ttk.Button(line,text="载入赵钱孙示例",command=self.load_demo)
+        self.demo_btn.pack(side="left",padx=(0,10))
+        label(line,"1227 标定 · 三波长 · 多尺度 + 平滑。仅填入参数和文件，不启动计算。",12,MUTED,wraplength=495,justify="left").pack(side="left")
         self.source = tk.StringVar(value="平面波")
         self.d1 = tk.StringVar(value="100")
         self.product = tk.BooleanVar()
         self.grid_size = row(box)
         field(self.grid_size,"正方形边长 N",self.size,8)
-        label(self.grid_size,"从 π 开始，保存 phase_650nm.npy，可交给第三页转换。",12,MUTED).pack(side="left")
+        label(self.grid_size,"默认从 π 开始，可在「目标与损失」更改初值。输出 phase_650nm.npy。",12,MUTED).pack(side="left")
         self.grid_size.pack_forget()
         self.file_rows = []
 
-        for name,var,kind in [("曝光 BMP",self.bmp,"*.bmp"),("GT 模型",self.gt,"*.mat"),
+        for name,var,kind in [("曝光 BMP",self.bmp,"*.bmp *.npy"),("GT 模型",self.gt,"*.mat"),
                               ("LP 模型",self.lp,"*.mat"),("输出文件夹",self.out,"folder")]:
             file_row(box,name,var,kind,clear=var is self.bmp)
             self.file_rows.append(box.winfo_children()[-1])
@@ -604,6 +607,32 @@ class SimulationPage(Page):
         self.paths.configure(xscrollcommand=scroll.set)
         self.paths.bind("<<Modified>>",self.count_paths)
         self.count_paths()
+        box=card(self.options,"初始化与分辨率")
+        self.init_mode=tk.StringVar(value=BACK)
+        self.init_value=tk.StringVar(value="1")
+        self.init_seed=tk.StringVar(value="1227")
+        self.rounds=tk.StringVar(value="17")
+        self.ref_id=tk.StringVar(value="1")
+        self.points=tk.StringVar(value="-75 0; 75 0")
+        self.init_phase=tk.StringVar()
+        self.multiscale=tk.BooleanVar()
+        self.smoothing=tk.StringVar(value="0")
+        line=row(box)
+        label(line,"初始化",13,MUTED).pack(side="left",padx=(0,6))
+        ttk.Combobox(line,textvariable=self.init_mode,values=METHODS,width=16,state="readonly").pack(side="left")
+        ttk.Checkbutton(line,text="多尺度优化 · 目标与设计变量逐级加密",variable=self.multiscale).pack(side="left",padx=14)
+        self.start_box=tk.Frame(box,bg=CARD)
+        self.start_box.pack(fill="x")
+        line=row(box)
+        self.smooth_entry=field(line,"Dose 平滑权重",self.smoothing,7)
+        label(line,"0 关闭，赵钱孙示例用 1。仅直写，权重越大越抑制灰度突变。",12,MUTED,wraplength=460,justify="left").pack(side="left")
+        self.scale_note=label(box,size=12,color=TEAL,wraplength=700,justify="left")
+        self.scale_note.pack(anchor="w")
+        self.init_mode.trace_add("write",self.show_init)
+        self.bmp.trace_add("write",self.on_initial_file)
+        for var in (self.steps,self.multiscale,self.design_n,self.size,self.pitch,self.length):
+            var.trace_add("write",self.show_scales)
+        self.show_init()
         options = card(self.options,"优化策略")
         line = row(options)
         self.batch=tk.StringVar(value="0")
@@ -620,6 +649,7 @@ class SimulationPage(Page):
         self.hmin=tk.StringVar(value="1")
         self.hmax=tk.StringVar(value="3")
         line=row(options)
+        self.bound_row=line
         ttk.Checkbutton(line,text="按高度限 Dose（直写）",variable=self.bound_enabled).pack(side="left")
         field(line,"最低 (μm)",self.hmin,6)
         field(line,"最高 (μm)",self.hmax,6)
@@ -673,7 +703,129 @@ class SimulationPage(Page):
         self.verifier.winfo_toplevel().lift()
         return self.verifier
 
+    def load_demo(self):
+        if self.busy or self.remote.checking:
+            return
+        folder=Path(__file__).resolve().with_name("demo_3lam")
+        files=[folder/name for name in ("GT.mat","LP.mat","t1.png","t2.png","t3.png")]
+        if not all(p.is_file() for p in files):
+            messagebox.showerror("示例不完整","找不到 demo_3lam 文件。请下载完整版本。")
+            return
+        if (self.bmp.get() or self.gt.get() or self.lp.get() or self.paths.get("1.0","end").strip()) and not messagebox.askyesno(
+                "载入赵钱孙示例","将替换当前输入、目标列表和优化参数。保留输出目录和 SSH 登录信息，原文件不受影响。继续吗？"):
+            return
+        if self.ideal.get():
+            self.ideal.set(False)
+            self.change_mode()
+        self.inverse.set(True)
+        self.profile.set("常规")
+        self.apply_profile()
+        self.bmp.set("")
+        self.gt.set(str(files[0]))
+        self.lp.set(str(files[1]))
+        self.paths.delete("1.0","end")
+        self.paths.insert("1.0","\n".join(map(str,files[2:])))
+        self.double_sampling()
+        for variable,value in ((self.design_n,"2000"),(self.length,"2"),(self.wave,"650 520 450"),
+                (self.z,"30"),(self.n,""),(self.source,"平面波"),(self.jitter,False),(self.product,False),
+                (self.batch,"0"),(self.batch_seed,"1227"),(self.mode,"MSE"),(self.energy,"50"),
+                (self.steps,"1000"),(self.rate,"1"),(self.interval,"50"),(self.bound_enabled,True),
+                (self.hmin,"0.5"),(self.hmax,"2.5"),(self.init_mode,CONSTANT),(self.init_value,"1"),
+                (self.multiscale,True),(self.smoothing,"1")):
+            variable.set(value)
+        self.remote.enabled.set(True)
+        self.remote.toggle()
+        self.toggle()
+        self.count_paths()
+        self.profile_note.configure(text="已载入 赵 650 / 钱 520 / 孙 450 nm · 30 mm。可独立切换多尺度和 Dose 平滑。")
+        self.status.set("示例已载入。请选择空输出目录，在「计算设备」配置 SSH 后开始优化。")
+
+    def on_initial_file(self,*_):
+        if not self.ideal.get():
+            if self.bmp.get().strip():
+                self.init_mode.set(CUSTOM)
+            elif self.init_mode.get()==CUSTOM:
+                self.init_mode.set(CONSTANT if self.profile.get()==DH else
+                                   GS if self.profile.get().startswith("正式 RGB") else BACK)
+                if self.profile.get()!= "常规":
+                    self.profile_note.configure(text="已恢复预设初始化。若需复现实验，请重新选择相应预设。")
+            else:
+                self.show_init()
+        self.show_scales()
+
+    def show_scales(self,*_):
+        if not self.multiscale.get():
+            self.scale_note.configure(text="单尺度 · 全程使用设计分辨率")
+            return
+        text="目标与变量分四级加密，传播网格不变。"
+        try:
+            if self.bmp.get().strip() and not self.ideal.get():
+                raise ValueError
+            n=int(self.size.get()) if self.ideal.get() else design_side(
+                float(self.design_n.get()) if self.design_n.get() else None,
+                number(self.pitch,"pitch",True),number(self.length,"L",True))
+            steps=int(self.steps.get())
+            plan=stages((n,n),steps,True)
+            starts=list(plan)
+            text+="  "+" → ".join(f"{plan[a][0]}² × {b-a} 步" for a,b in zip(starts,starts[1:]+[steps]))
+        except (ValueError,TypeError,OverflowError):
+            text+="  1/8 → 1/4 → 1/2 → 原尺寸，至少 4 步。"
+        self.scale_note.configure(text=text)
+
+    def show_init(self,*_):
+        for child in self.start_box.winfo_children():
+            child.destroy()
+        line=row(self.start_box)
+        mode=self.init_mode.get()
+        if not self.ideal.get() and self.bmp.get().strip() and mode!=CUSTOM:
+            label(line,"初始文件仍在使用。",12,MUTED).pack(side="left")
+            ttk.Button(line,text="清空初始文件",command=lambda:self.bmp.set("")).pack(side="left")
+            line=row(self.start_box)
+        if mode==CONSTANT:
+            field(line,"相位 (rad)" if self.ideal.get() else "高度 (μm)",self.init_value,12)
+        elif mode==RANDOM:
+            field(line,"初值种子",self.init_seed,12)
+            label(line,"在允许范围内均匀抽样",12,MUTED).pack(side="left")
+        elif mode==GS:
+            field(line,"反传轮数",self.rounds,8)
+            label(line,"正式 RGB 使用 81 个候选相位匹配",12,MUTED).pack(side="left")
+        elif mode in (LENS,FOCI):
+            field(line,"参考条件编号",self.ref_id,5)
+            if mode==FOCI:
+                field(line,"焦点 x y (μm)，分号分隔",self.points,25)
+            else:
+                label(line,"按该条件的波长、物距和像距生成轴上聚焦相位",12,MUTED).pack(side="left")
+        elif mode==CUSTOM and self.ideal.get():
+            file_row(self.start_box,"相位 NPY (rad)",self.init_phase,"*.npy",clear=True)
+        else:
+            label(line,"在光学设置选择设计分辨率的 8 位曝光 BMP 或 NPY" if mode==CUSTOM
+                  else "各目标附加二次相位，反传并补偿入射波后合成。",12,MUTED).pack(side="left")
+        self.show_scales()
+        self.sampling_info()
+
+    def start_options(self):
+        mode=self.init_mode.get()
+        try:
+            return Start(mode,float(self.init_value.get()) if mode==CONSTANT else 1.,
+                         int(self.init_seed.get()) if mode==RANDOM else 1227,
+                         int(self.rounds.get()) if mode==GS else 17,
+                         int(self.ref_id.get()) if mode in (LENS,FOCI) else 1,
+                         self.points.get(),self.init_phase.get().strip() if self.ideal.get() and mode==CUSTOM else "")
+        except ValueError as exc:
+            raise ValueError("请核对初始化参数。常数须有限，种子非负，GS 至少 2 轮，条件编号从 1 开始。") from exc
+
     def change_mode(self):
+        for child in self.bound_row.winfo_children():
+            child.configure(state="disabled" if self.ideal.get() else "normal")
+        if self.ideal.get():
+            self.saved_bound_enabled=self.bound_enabled.get()
+            self.bound_enabled.set(False)
+        elif hasattr(self,"saved_bound_enabled"):
+            self.bound_enabled.set(self.saved_bound_enabled)
+            del self.saved_bound_enabled
+        self.smooth_entry.configure(state="disabled" if self.ideal.get() else "normal")
+        self.init_value.set(str(np.pi) if self.ideal.get() else "1")
+        self.init_mode.set(CONSTANT if self.ideal.get() else CUSTOM if self.bmp.get() else BACK)
         if self.ideal.get() and self.profile.get()!="常规":
             self.profile.set("常规")
             self.apply_profile()
@@ -756,15 +908,27 @@ class SimulationPage(Page):
         for entry in (self.energy_field,self.rate_field):
             entry.configure(state="disabled" if rgb or dh else "normal")
         self.target_tip.configure(text="一张彩色图，或 R / G / B 三张灰度图" if rgb else "按观测面顺序，每行一张图或 NPY")
-        self.profile_note.configure(text="初始 BMP 留空。17 次反传，81 个候选相位，1 μm 偏置。Adam 学习率 1.5 → 0.055。" if rgb else
+        self.profile_note.configure(text="默认多轮 GS，17 次反传，81 个候选相位，1 μm 偏置。Adam 学习率 1.5 → 0.055。" if rgb else
             "选择正式 RGB 会载入三色参数并启用 SSH，需手动选择 GT、LP 和目标图。")
+        if getattr(self,"last_profile",None)==DH and not dh:
+            self.batch.set("0")
+            self.mode.set("MSE")
+        self.last_profile=self.profile.get()
         if dh:
-            self.profile_note.configure(text="630 nm 球面波 · 81 个物距 · d₂ 30 mm · 1 μm 均匀初值。选择 1227 的 GT、LP，清空初始 BMP 与目标列表，启用 SSH CUDA。末步全量评估，本机复算 9 面。")
+            self.profile_note.configure(text="630 nm 球面波 · 81 个物距 · d₂ 30 mm。默认恒定 1 μm，选择 1227 GT、LP，清空目标列表，启用 SSH CUDA。复现实验请保留单尺度与默认初值。")
             self.target_tip.configure(text="解析双斑自动生成，无需添加图片")
-            self.batch.set("4")
-            self.batch_seed.set("1227")
             self.d1.set(" ".join(map(str,helix_distances())))
         if rgb or dh:
+            self.batch.set("4" if dh else "0")
+            self.batch_seed.set("1227")
+            self.init_value.set("1")
+            self.ref_id.set("41" if dh else "1")
+            self.rounds.set("17")
+            self.multiscale.set(False)
+            self.smoothing.set("0")
+            self.init_mode.set(CUSTOM if self.bmp.get().strip() else CONSTANT if dh else GS)
+            if self.bmp.get().strip():
+                self.profile_note.configure(text="已保留自定义初始文件。复现预设请清空初始文件后重新选择预设。")
             self.peak.set("2.4" if self.profile.get().endswith("三圆") else "4")
             self.double_sampling()
             self.design_n.set("2000")
@@ -841,9 +1005,7 @@ class SimulationPage(Page):
             return
         has_bmp=bool(self.bmp.get().strip())
         self.design_entry.configure(state="disabled" if has_bmp else "normal")
-        intro="按初始 BMP 尺寸优化" if has_bmp else "BMP 留空，按目标自动初始化"
-        if getattr(self,"profile",None) and self.profile.get()==DH:
-            intro="双光斑 · BMP 留空，初始高度 1 μm"
+        intro="按初始 BMP 尺寸优化" if has_bmp else "初始化 · "+self.init_mode.get()
         try:
             pitch=number(self.pitch,"设计 pitch",True)
             length=number(self.length,"L",True)
@@ -863,8 +1025,8 @@ class SimulationPage(Page):
                     raise ValueError("L 和 N × 设计 pitch 不一致。")
                 factor=exposure_factor(pitch,output)
                 detail=f"设计 {n}² → 加工 {n*factor}²，L = {pitch*n/1000:g} mm"
-        except ValueError:
-            detail="N 可由 L 和设计 pitch 推算"
+        except (ValueError,OverflowError) as exc:
+            detail=str(exc)
         self.sampling_tip.configure(text=f"{intro}。{detail}。加工 pitch 留空则原尺寸导出。")
 
     def toggle(self):
@@ -927,14 +1089,17 @@ class SimulationPage(Page):
         paths = [t.strip() for t in self.paths.get("1.0","end").splitlines() if t.strip()]
         criterion,interval = Loss(),5
         rgb_peak=number(self.peak,"RGB 强度上限") if steps and self.profile.get().startswith("正式 RGB") else None
+        start=self.start_options() if steps else None
         if steps:
+            if not ideal and bool(inputs[0])!=(start.mode==CUSTOM):
+                raise ValueError("自定义需选择初始 BMP 或 NPY，其他初始化请清空初始文件。")
             dh=self.profile.get()==DH
             if dh:
-                if paths or inputs[0] or ideal or not self.remote.enabled.get():
-                    raise ValueError("双光斑请留空初始 BMP 与目标列表，使用实测 GT/LP 和 SSH CUDA。")
+                if paths or ideal or not self.remote.enabled.get():
+                    raise ValueError("双光斑请留空目标列表，使用实测 GT/LP 和 SSH CUDA。")
             elif rgb_peak is not None:
-                if inputs[0] or ideal or not self.remote.enabled.get():
-                    raise ValueError("正式 RGB 请留空初始 BMP，启用实测直写和 SSH CUDA。")
+                if ideal or not self.remote.enabled.get():
+                    raise ValueError("正式 RGB 请启用实测直写和 SSH CUDA。")
                 if len(paths) not in (1,3):
                     raise ValueError("请添加一张彩色图，或依次添加 R、G、B 灰度图。")
             elif len(paths)!=len(planes):
@@ -948,7 +1113,10 @@ class SimulationPage(Page):
                 criterion = Loss(self.mode.get(),self.expression.get(),.5 if self.mode.get()==PSF else number(self.energy,"目标均值")/100,goal)
             if not self.batch.get().isdecimal() or not self.batch_seed.get().isdecimal():
                 raise ValueError("抽样数量和种子请填非负整数。")
-            criterion=replace(criterion,batch=int(self.batch.get()),seed=int(self.batch_seed.get()),helix=dh)
+            if self.multiscale.get() and steps<4:
+                raise ValueError("多尺度至少需要 4 步。请增加迭代次数或关闭多尺度。")
+            criterion=replace(criterion,batch=int(self.batch.get()),seed=int(self.batch_seed.get()),helix=dh,multiscale=self.multiscale.get(),
+                              smooth_weight=0. if ideal else number(self.smoothing,"Dose 平滑权重"))
         if ideal and not self.size.get().isdigit():
             raise ValueError("请输入正方形网格边长。")
         size = int(self.size.get()) if ideal else None
@@ -962,7 +1130,7 @@ class SimulationPage(Page):
         bounds=None
         if steps and self.bound_enabled.get():
             if ideal: raise ValueError("高度范围约束仅适用于实测 GT / LP 直写，请关闭约束或切换模式。")
-            bounds=(float(self.hmin.get()),float(self.hmax.get()))
+            bounds=(number(self.hmin,"最低高度"),number(self.hmax,"最高高度"))
             if not np.isfinite(bounds).all() or not 0<=bounds[0]<bounds[1]:
                 raise ValueError("请填写有效的最低、最高高度（μm），最低值须非负且小于最高值。")
         self.determinate = bool(steps)
@@ -976,10 +1144,12 @@ class SimulationPage(Page):
                 self.monitor.info.configure(text="各步随机抽取波长。导出最后一步，按光谱加权复算光强。")
             if 0<criterion.batch<len(planes):
                 self.monitor.info.configure(text=f"每步 {criterion.batch}/{len(planes)} 条件，种子 {criterion.seed}。曲线为抽样损失，最后一项为全量损失。")
+            if criterion.multiscale:
+                self.monitor.info.configure(text=self.scale_note.cget("text"))
             self.section(3)
         return lambda:simulate(*inputs,planes,pitch,length,paths,steps,rate,self.cancel,size,login,
                                lambda text:setattr(self,"note",text),criterion,self.monitor.receive,interval,height_bounds=bounds,
-                               design_size=design_n,exposure_pitch=write_pitch,rgb_peak=rgb_peak)
+                               design_size=design_n,exposure_pitch=write_pitch,rgb_peak=rgb_peak,start=start)
 
     def finished(self,result):
         self.rootdir,self.items,summary = result

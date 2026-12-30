@@ -6,6 +6,7 @@ from torch.nn import functional as F
 from optics import method
 from torch_process import DirectWrite
 from losses import sample_phase
+from pyramid import stages,resize,smooth,transition,regularize
 
 
 def unit(x):
@@ -39,7 +40,7 @@ def kernels(n,pitch,planes,device):
     return result
 
 
-def initialize(planes,targets,Hs,pitch,lut,check):
+def initialize(planes,targets,Hs,pitch,lut,check,passes=17):
     n=targets[0].shape[0]
     device=targets[0].device
     v=(t.arange(n,device=device,dtype=t.float32)-(n-1)*.5)*pitch
@@ -49,10 +50,10 @@ def initialize(planes,targets,Hs,pitch,lut,check):
         amp=T.sqrt()
         seed=(math.pi/(p.nm*.001*(p.mm*1000)))*((.35+j*.16)*x*x+(.73-j*.11)*y*y+.17*x*y)
         u=amp*unit(seed)
-        for k in range(17):
+        for k in range(passes):
             check()
             q=field(u,H,True).angle()
-            if k<16:
+            if k+1<passes:
                 u=amp*unit(field(unit(q),H).angle())
         phases.append(unit(q))
     # Each candidate is mapped to nominal gray by the desktop GT inverse.
@@ -80,21 +81,33 @@ def solve_rgb(folder,job,planes,device,report,cancel):
         raise ValueError("RGB replay requires CUDA and a square even RSC grid at one positive distance")
     Hs=kernels(n,pitch,planes,device)
     bounds=job["window"] or (0,255)
-    x=t.nn.Parameter(initialize(planes,targets,Hs,pitch,job["rgb_lut"],check).clamp_(*bounds))
+    if "rgb_lut" in job:
+        initial=initialize(planes,targets,Hs,pitch,job["rgb_lut"],check,
+                           job.get("criterion",{}).get("gs_passes",17))
+    else:
+        initial=t.as_tensor(np.load(folder/"start.npy"),device=device,dtype=t.float32)
+    x=t.nn.Parameter(initial.clamp_(*bounds))
     model=DirectWrite.from_response(shape,pitch,job["gt"],np.load(folder/"response.npy")).to(device,dtype=t.float32)
     opt=t.optim.Adam([x],lr=1.,eps=1e-12)
     interval=job["preview_every"]
     from losses import Loss,batches
-    for i,ids in enumerate(batches(len(planes),Loss(**job.get("criterion",{})),steps)):
+    cfg=Loss(**job.get("criterion",{}))
+    plan=stages(shape,steps,cfg.multiscale)
+    for i,ids in enumerate(batches(len(planes),cfg,steps)):
+        if i in plan:
+            size=plan[i]
+            if tuple(x.shape)!=size:
+                x=transition(x,size,opt)
+            current=[smooth(a,size) for a in targets]
         check()
         opt.zero_grad(set_to_none=True)
         opt.param_groups[0]["lr"]=.055+1.445*(1+math.cos(math.pi*i/steps))/2
         with t.set_grad_enabled(i<steps):
-            height=model(x)
+            height=model(resize(x,shape))
             leaf=height.detach().requires_grad_(i<steps)
             scores=[]
             for j in ids:
-                p,T,H=planes[j],targets[j],Hs[j]
+                p,T,H=planes[j],current[j],Hs[j]
                 out=field(unit(leaf*p.scale)*1.,H)
                 intensity=out.real.square()+out.imag.square()
                 loss=(intensity-T).square().mean()
@@ -104,6 +117,8 @@ def solve_rgb(folder,job,planes,device,report,cancel):
             if i<steps:
                 height.backward(leaf.grad)
         value=sum(t.stack(scores).tolist())/len(ids)
+        if cfg.smooth_weight:
+            value+=regularize(x,shape,bounds,cfg.smooth_weight,i<steps).item()
         if not math.isfinite(value):
             raise ValueError("non-finite RGB loss")
         if report:

@@ -63,7 +63,7 @@ python -m venv --system-site-packages "$HOME/gtlp-gpu"
 | `loss.csv` | 各步训练损失。开启扰动时额外记录各面抽样波长 |
 | `simulation.json` | 在 `optimization` 中核对 `selection="last"`、`export_step`、`final_loss` 和 `verified_loss` |
 
-`final_loss` 是末步训练损失。`verified_loss` 是按输出设计复算的损失。8 位量化、浮点精度和光谱加权都可能带来差异。固定波长直写的 `quantization_delta` 等于两者之差，即复算值减去末步训练值。读取旧报告的脚本应将 `best_step`、`best_loss` 改为 `export_step`、`final_loss`。
+`final_loss` 是末步训练损失，包含开启的平滑项。`verified_loss` 是按输出设计复算的纯光学损失，双光斑预设记录九个预览条件的 `preview_loss`。8 位量化、网格、浮点精度和光谱加权都可能带来差异。固定波长直写、同网格且平滑关闭时，`quantization_delta` 记录复算值减去末步训练值。读取旧报告的脚本应将 `best_step`、`best_loss` 改为 `export_step`、`final_loss`。参见[初始化、多尺度与平滑](multiscale.md)。
 
 ## 常见问题
 
