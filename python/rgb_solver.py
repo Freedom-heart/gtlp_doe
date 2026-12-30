@@ -84,7 +84,8 @@ def solve_rgb(folder,job,planes,device,report,cancel):
     model=DirectWrite.from_response(shape,pitch,job["gt"],np.load(folder/"response.npy")).to(device,dtype=t.float32)
     opt=t.optim.Adam([x],lr=1.,eps=1e-12)
     interval=job["preview_every"]
-    for i in range(steps+1):
+    from losses import Loss,batches
+    for i,ids in enumerate(batches(len(planes),Loss(**job.get("criterion",{})),steps)):
         check()
         opt.zero_grad(set_to_none=True)
         opt.param_groups[0]["lr"]=.055+1.445*(1+math.cos(math.pi*i/steps))/2
@@ -92,16 +93,17 @@ def solve_rgb(folder,job,planes,device,report,cancel):
             height=model(x)
             leaf=height.detach().requires_grad_(i<steps)
             scores=[]
-            for p,T,H in zip(planes,targets,Hs):
+            for j in ids:
+                p,T,H=planes[j],targets[j],Hs[j]
                 out=field(unit(leaf*p.scale)*1.,H)
                 intensity=out.real.square()+out.imag.square()
                 loss=(intensity-T).square().mean()
                 if i<steps:
-                    (loss/len(planes)).backward()
+                    (loss/len(ids)).backward()
                 scores.append(loss.detach())
             if i<steps:
                 height.backward(leaf.grad)
-        value=sum(t.stack(scores).tolist())/len(planes)
+        value=sum(t.stack(scores).tolist())/len(ids)
         if not math.isfinite(value):
             raise ValueError("non-finite RGB loss")
         if report:

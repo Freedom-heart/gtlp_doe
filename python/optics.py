@@ -317,7 +317,8 @@ def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None
     eps = 1e-8 if ideal else 1e-12
     m,v = 0.,0.
     history = []
-    for i in range(steps+1):
+    from losses import batches
+    for i,ids in enumerate(batches(len(planes),criterion,steps)):
         if cancel and cancel.is_set():
             raise ValueError("已停止优化。")
         frame = []
@@ -326,7 +327,8 @@ def optimize(process,initial,planes,targets,steps,rate,cancel=None,progress=None
         def inspect_height(h):
             if capture:
                 frame.append(sample_phase(h,scale))
-        score,grad = objective(process,dose,active,targets,ops,i<steps,criterion,inspect_height)
+        score,grad = objective(process,dose,[active[j] for j in ids],
+                               [targets[j] for j in ids],[ops[j] for j in ids],i<steps,criterion,inspect_height)
         if monitor:
             monitor(i,float(score),frame[0] if frame else None)
         history.append(float(score))

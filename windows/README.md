@@ -1,5 +1,7 @@
 # GTLP Studio · Windows x64
 
+[旋转双光斑预设、五种光路与每步抽样设置](../docs/psf.md)
+
 [下载免安装 EXE](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software-gpu/windows/GTLP-Studio.exe) · [下载体验数据](https://github.com/Freedom-heart/gtlp_doe/raw/refs/heads/software-gpu/examples/quick-start.zip) · [功能说明、操作流程和示例](../README.md)
 
 [使用远程 GPU 进行优化](../docs/cloud-gpu.md) · [本机操作流程](../docs/running.md)

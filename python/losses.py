@@ -6,7 +6,8 @@ from functools import lru_cache
 import numpy as np
 
 
-PRESETS = {"MSE":"mse", "RRMSD":"rrmsd", "目标区域能量":"(energy - goal)**2",
+PSF = "PSF 相关性与能量"
+PRESETS = {PSF:"1 - cosine(I,T) - 0.15 log(mean(I*T) + 1e-9)", "MSE":"mse", "RRMSD":"rrmsd", "目标区域能量":"(energy - goal)**2",
            "自定义":"rrmsd + 0.5 * (energy - goal)**2"}
 VARIABLES = {"mse","rrmsd","energy","total","goal"}
 
@@ -98,14 +99,23 @@ class Loss:
     target_mean: float = .5
     goal: float = .5
 
+    batch: int = 0
+    seed: int = 1227
+    helix: bool = False
+
     def __post_init__(self):
+        if type(self.batch) is not int or self.batch < 0 or type(self.seed) is not int or self.seed < 0:
+            raise ValueError("抽样数量和种子应为非负整数。")
+        if self.helix and self.mode != PSF:
+            raise ValueError("双光斑预设需要 PSF 损失。")
         if self.mode not in PRESETS:
             raise ValueError("请选择受支持的损失函数。")
         if not np.isfinite(self.target_mean) or not 0<self.target_mean<=1:
             raise ValueError("目标图平均强度应大于 0 且不超过 1。")
         if not 0<=self.goal<=1:
             raise ValueError("目标区域能量比例应在 0～1 之间。")
-        formula(self.expression)
+        if self.mode != PSF:
+            formula(self.expression)
 
     @property
     def expression(self):
@@ -113,7 +123,7 @@ class Loss:
 
     @property
     def names(self):
-        return formula(self.expression)[1]
+        return frozenset() if self.mode==PSF else formula(self.expression)[1]
 
     def numpy(self,intensity,target,gradient=True,metrics=False):
         """Return loss and N*dL/dI. RRMSD at an exact match uses zero subgradient."""
@@ -131,6 +141,21 @@ class Loss:
         values = dict(mse=_Scalar(mse,[1,0,0]),
                       rrmsd=_Scalar(rrmsd,[.5/(norm*rrmsd) if rrmsd else 0,0,0]),
                       energy=_Scalar(energy,[0,1,0]),total=_Scalar(total,[0,0,1]),goal=self.goal)
+        if self.mode==PSF:
+            q = np.sum(intensity*target)
+            r = np.sqrt(np.sum(intensity**2)*np.sum(target**2))
+            den = r+1e-6
+            n = intensity.size
+            val = 1-q/den-.15*np.log(q/n+1e-9)
+            if metrics:
+                return dict(mse=float(mse),rrmsd=float(rrmsd),energy=float(energy),
+                            total=float(total),loss=float(val))
+            if not gradient:
+                return val,None
+            slope = -target*(n/den+.15/(q/n+1e-9))
+            if r>0:
+                slope += intensity*(n*q*np.sum(target**2)/r/den**2)
+            return val,slope
         result = combine(formula(self.expression)[0],values)
         if metrics:
             return {k:float(v.value) for k,v in values.items() if k!="goal"} | {"loss":float(result.value)}
@@ -140,6 +165,9 @@ class Loss:
     def tensor(self,intensity,target,mask=None):
         if self.mode=="MSE":
             return (intensity-target).square().mean()
+        if self.mode==PSF:
+            q = (intensity*target).sum()
+            return 1-q/(intensity.norm()*target.norm()+1e-6)-.15*(q/intensity.numel()+1e-9).log()
         values = {"goal":self.goal}
         if "mse" in self.names:
             values["mse"] = (intensity-target).square().mean()
@@ -161,3 +189,19 @@ def sample_phase(height,scale):
     if not isinstance(sample,np.ndarray):
         sample = sample.detach().cpu().numpy()
     return np.floor((sample*scale/(2*np.pi)%1)*256).clip(0,255).astype(np.uint8)
+
+
+def batches(count,criterion,steps):
+    """Shuffle a deck, drawing across deck boundaries as in the DH experiment."""
+    rng = np.random.default_rng(criterion.seed)
+    deck = []
+    for i in range(steps+1):
+        if not 0<criterion.batch<count or i==steps:
+            yield range(count)
+            continue
+        ids = []
+        for _ in range(criterion.batch):
+            if not deck:
+                deck = list(rng.permutation(count))
+            ids.append(int(deck.pop()))
+        yield ids

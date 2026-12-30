@@ -13,6 +13,9 @@ from torch_process import DirectWrite, Observation
 def solve(folder,device,report=None,cancel=None):
     job = json.loads((folder/"job.json").read_text(encoding="utf8"))
     planes = [Plane(**item) for item in job["planes"]]
+    if job.get("criterion",{}).get("helix"):
+        from helix import solve_helix
+        return solve_helix(folder,job,planes,device,report,cancel)
     if "rgb_lut" in job:
         from rgb_solver import solve_rgb
         return solve_rgb(folder,job,planes,device,report,cancel)
@@ -39,10 +42,16 @@ def solve(folder,device,report=None,cancel=None):
         cache = torch.device("cpu")
     jitter = any(p.fwhm for p in planes)
     rng = np.random.default_rng(1227)
+    # A sampled job may have hundreds of distinct propagation kernels.
+    # When offloading, create only selected views and read targets on demand.
+    stream = cache.type=="cpu" and 0<criterion.batch<len(planes)
     views = []
     for i,p in enumerate(planes):
         if cancel and cancel():
             raise InterruptedError("cancelled")
+        if stream:
+            views.append((None,None,None))
+            continue
         view = None if p.fwhm else Observation(process,p)
         if view is not None:
             view.source = view.source.to(dtype=torch.complex64,device=cache)
@@ -53,33 +62,41 @@ def solve(folder,device,report=None,cancel=None):
             mask = torch.from_numpy(np.load(folder/f"mask{i}.npy")).to(cache)
         views.append((view,target,mask))
     adam = torch.optim.Adam([gray],lr=job["rate"],eps=1e-8 if ideal else 1e-12)
-    def evaluate(x,backward,capture=False):
+    def evaluate(x,ids,backward,capture=False):
         with torch.set_grad_enabled(backward):
             height = height_of(x)
             leaf = height.detach().requires_grad_(backward)
             score = x.new_zeros(())
             active = sampled_planes(planes,rng) if jitter else planes
-            for p,(view,target,mask) in zip(active,views):
+            for j in ids:
+                p = active[j]
+                view,target,mask = views[j]
                 if cancel and cancel():
                     raise InterruptedError("cancelled")
+                if stream:
+                    target = torch.from_numpy(np.load(folder/f"t{j}.npy"))
+                    if "energy" in criterion.names:
+                        mask = torch.from_numpy(np.load(folder/f"mask{j}.npy"))
                 if view is None:
                     view = Observation(process,p)
                     view.H = view.H.to(torch.complex64)
                     view.source = view.source.to(torch.complex64)
                 view.to(device)
                 loss = criterion.tensor(view(leaf),target.to(device),
-                                        mask.to(device) if mask is not None else None)/len(views)
+                                        mask.to(device) if mask is not None else None)/len(ids)
                 if backward:
                     loss.backward()
                 score += loss.detach()
-                view.to(cache)
+                if not stream:
+                    view.to(cache)
             if backward:
                 height.backward(leaf.grad)
         return score.item(),sample_phase(height,scale) if capture else None
-    for i in range(steps+1):
+    from losses import batches
+    for i,ids in enumerate(batches(len(planes),criterion,steps)):
         adam.zero_grad(set_to_none=True)
         capture = interval and (i%interval==0 or i==steps)
-        score,frame = evaluate(gray,i<steps,capture)
+        score,frame = evaluate(gray,ids,i<steps,capture)
         if not np.isfinite(score):
             raise ValueError("non-finite loss")
         if report:

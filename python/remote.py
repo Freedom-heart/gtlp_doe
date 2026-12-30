@@ -172,11 +172,13 @@ if size:
 
 
 def package(fp,proc,initial,planes,targets,steps,rate,criterion=Loss(),interval=0,height_bounds=None):
-    if not planes or len(planes)!=len(targets):
+    if not planes or (not criterion.helix and len(planes)!=len(targets)):
         raise ValueError("每个观测面需提供一张目标强度图。")
     from optics import height_window
     job = dict(window=height_window(proc,height_bounds),pitch=proc.pitch,criterion=asdict(criterion),preview_every=interval,planes=[asdict(p) for p in planes],steps=steps,rate=rate)
-    if initial is None:
+    if criterion.helix:
+        job["start_gray"]=float(initial)
+    elif initial is None:
         from converter import convert_array
         p=planes[0]
         angles=np.linspace(0,2*np.pi,81,dtype=np.float32).reshape(1,-1)
@@ -193,7 +195,10 @@ def package(fp,proc,initial,planes,targets,steps,rate,criterion=Loss(),interval=
                              limits=list(map(float,gt.dose_limits)),coeff=gt.forward_coeff.tolist())
             add("response.npy",proc.response.astype("float32"))
         archive.writestr("job.json",json.dumps(job))
-        if initial is None:
+        if criterion.helix:
+            for name in ("helix.py","rgb_solver.py"):
+                archive.write(Path(__file__).with_name(name),name)
+        elif initial is None:
             archive.write(Path(__file__).with_name("rgb_solver.py"),"rgb_solver.py")
         else:
             add("start.npy",initial)
